@@ -2160,3 +2160,39 @@ TEST_CASE("[Synth] Reuse offed voices in the last case scenario for new notes")
         REQUIRE( notes == std::vector<int> { i - 1, i } );
     }
 }
+
+TEST_CASE("[Synth] Freewheeling waits for samples that nobody has started to load")
+{
+    // Rendering starts right after the note, usually before the dispatching thread has woken up.
+    // Without the wait the voice runs out of preloaded frames and ends there. The second time the
+    // note plays its file is there already, so both have to sound the same.
+    constexpr int blockSize { 1024 };
+    constexpr int blocks { 10 };
+    const auto play = [](sfz::Synth& synth) {
+        std::vector<float> output;
+        sfz::AudioBuffer<float> buffer { 2, blockSize };
+        synth.noteOn(0, 60, 127);
+        for (int block = 0; block < blocks; ++block) {
+            synth.renderBlock(buffer);
+            const auto left = buffer.getConstSpan(0);
+            output.insert(output.end(), left.begin(), left.end());
+        }
+        synth.allSoundOff();
+        return output;
+    };
+
+    int cutShort { 0 };
+    for (int round = 0; round < 50; ++round) {
+        sfz::Synth synth;
+        synth.enableFreeWheeling();
+        synth.setSampleRate(44100);
+        synth.setSamplesPerBlock(blockSize);
+        synth.setPreloadSize(256);
+        synth.loadSfzString(fs::current_path() / "tests/TestFiles/freewheeling.sfz",
+            "<region> sample=looped_flute.wav loop_mode=one_shot");
+        const auto first = play(synth);
+        const auto second = play(synth);
+        cutShort += (first != second);
+    }
+    REQUIRE( cutShort == 0 );
+}

@@ -364,6 +364,13 @@ private:
     using FileQueue = atomic_queue::AtomicQueue2<QueuedFileData, config::maxVoices>;
     aligned_unique_ptr<FileQueue> filesToLoad;
 
+    /**
+     * @brief Start loading the file at the front of the queue. Call this with
+     * `loadingJobsMutex` held.
+     *
+     * @return false if the queue was empty
+     */
+    bool startNextLoadingJob() noexcept;
     void dispatchingJob() noexcept;
     void garbageJob() noexcept;
     void loadingJob(const QueuedFileData& data) noexcept;
