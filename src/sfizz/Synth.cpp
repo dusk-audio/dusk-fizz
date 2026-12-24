@@ -1255,8 +1255,9 @@ void Synth::noteOn(int delay, int noteNumber, int velocity) noexcept
 
 void Synth::hdNoteOn(int delay, int noteNumber, float normalizedVelocity) noexcept
 {
-    ASSERT(noteNumber < 128);
-    ASSERT(noteNumber >= 0);
+    if (noteNumber < 0 || noteNumber > 127)
+        return;
+
     Impl& impl = *impl_;
     ScopedTiming logger { impl.dispatchDuration_, ScopedTiming::Operation::addToDuration };
 
@@ -1274,8 +1275,9 @@ void Synth::noteOff(int delay, int noteNumber, int velocity) noexcept
 
 void Synth::hdNoteOff(int delay, int noteNumber, float normalizedVelocity) noexcept
 {
-    ASSERT(noteNumber < 128);
-    ASSERT(noteNumber >= 0);
+    if (noteNumber < 0 || noteNumber > 127)
+        return;
+
     Impl& impl = *impl_;
     ScopedTiming logger { impl.dispatchDuration_, ScopedTiming::Operation::addToDuration };
 
@@ -1471,8 +1473,8 @@ void Synth::automateHdcc(int delay, int ccNumber, float normValue) noexcept
 
 void Synth::Impl::performHdcc(int delay, int ccNumber, float normValue, bool asMidi, int extendedArg) noexcept
 {
-    ASSERT(ccNumber < config::numCCs);
-    ASSERT(ccNumber >= 0);
+    if (ccNumber < 0 || ccNumber >= config::numCCs)
+        return;
 
     ScopedTiming logger { dispatchDuration_, ScopedTiming::Operation::addToDuration };
 
@@ -1510,16 +1512,18 @@ void Synth::Impl::setDefaultHdcc(int ccNumber, float value)
 
 float Synth::getHdcc(int ccNumber)
 {
-    ASSERT(ccNumber >= 0);
-    ASSERT(ccNumber < config::numCCs);
+    if (ccNumber < 0 || ccNumber >= config::numCCs)
+        return 0.0f;
+
     Impl& impl = *impl_;
     return impl.resources_.getMidiState().getCCValue(ccNumber);
 }
 
 float Synth::getDefaultHdcc(int ccNumber)
 {
-    ASSERT(ccNumber >= 0);
-    ASSERT(ccNumber < config::numCCs);
+    if (ccNumber < 0 || ccNumber >= config::numCCs)
+        return 0.0f;
+
     Impl& impl = *impl_;
     return impl.defaultCCValues_[ccNumber];
 }
@@ -1951,8 +1955,8 @@ int Synth::getNumVoices() const noexcept
 
 void Synth::setNumVoices(int numVoices) noexcept
 {
-    ASSERT(numVoices > 0);
     Impl& impl = *impl_;
+    numVoices = max(1, numVoices);
 
     // fast path
     if (numVoices == impl.numVoices_)
