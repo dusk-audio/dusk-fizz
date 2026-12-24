@@ -317,8 +317,15 @@ public:
     /**
      * @brief Wait for the background loading to finish for all promises
      * in the queue.
+     *
+     * @param interrupt  If given, called every few milliseconds during the wait, which ends
+     *                   when it returns true. It must not call into the file pool.
+     * @param data       The pointer to pass to `interrupt`
+     * @return true if everything is loaded
+     * @return false if the wait was interrupted. Files may still be loading, so their data
+     *               has to stay where it is until a later wait returns true.
      */
-    void waitForBackgroundLoading() noexcept;
+    bool waitForBackgroundLoading(bool (*interrupt)(void* data) = nullptr, void* data = nullptr) noexcept;
     /**
      * @brief Assign the current thread a priority which is appropriate
      * for background sample file processing.

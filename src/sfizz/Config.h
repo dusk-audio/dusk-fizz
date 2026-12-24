@@ -123,6 +123,7 @@ namespace config {
        Background file loading
      */
     static constexpr int backgroundLoaderPthreadPriority = 50; // expressed in %
+    static constexpr int loadingInterruptPeriod = 10; // in milliseconds
     /**
        @brief Ratio to target under which smoothing is considered as completed
      */

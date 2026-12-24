@@ -625,6 +625,18 @@ public:
      *
      */
     void disableFreeWheeling() noexcept;
+    /**
+     * @brief Set a function which can cut short the wait for background loaded
+     * files in freewheeling mode. It is called every few milliseconds during the
+     * wait, on the thread which renders, and the wait ends when it returns true.
+     * The block is rendered with what is loaded by then, so voices may drop out.
+     *
+     * The function must not call into the synth.
+     *
+     * @param interrupt    The function, or null to always wait to the end.
+     * @param data         The opaque data pointer which is passed to the function.
+     */
+    void setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept;
 
     Resources& getResources() noexcept;
     const Resources& getResources() const noexcept;

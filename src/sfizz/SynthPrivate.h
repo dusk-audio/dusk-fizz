@@ -376,6 +376,10 @@ struct Synth::Impl final: public Parser::Listener {
     BitArray<config::numCCs> changedCCsThisCycle_;
     BitArray<config::numCCs> changedCCsLastCycle_;
 
+    // Freewheeling
+    bool (*freeWheelingInterrupt_)(void* data) { nullptr };
+    void* freeWheelingInterruptData_ { nullptr };
+
     // Messaging
     sfizz_receive_t* broadcastReceiver = nullptr;
     void* broadcastData = nullptr;

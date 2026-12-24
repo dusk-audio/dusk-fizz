@@ -1113,7 +1113,7 @@ void Synth::renderBlock(AudioSpan<float> buffer) noexcept
     BufferPool& bufferPool = impl.resources_.getBufferPool();
 
     if (synthConfig.freeWheeling)
-        filePool.waitForBackgroundLoading();
+        filePool.waitForBackgroundLoading(impl.freeWheelingInterrupt_, impl.freeWheelingInterruptData_);
 
     const auto now = highResNow();
     const auto timeSinceLastCollection =
@@ -2113,6 +2113,13 @@ void Synth::disableFreeWheeling() noexcept
         synthConfig.freeWheeling = false;
         DBG("Disabling freewheeling");
     }
+}
+
+void Synth::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept
+{
+    Impl& impl = *impl_;
+    impl.freeWheelingInterrupt_ = interrupt;
+    impl.freeWheelingInterruptData_ = data;
 }
 
 void Synth::Impl::resetAllControllers(int delay) noexcept

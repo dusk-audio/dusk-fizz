@@ -576,7 +576,7 @@ void sfz::FilePool::garbageJob() noexcept
     }
 }
 
-void sfz::FilePool::waitForBackgroundLoading() noexcept
+bool sfz::FilePool::waitForBackgroundLoading(bool (*interrupt)(void* data), void* data) noexcept
 {
     std::lock_guard<std::mutex> guard { loadingJobsMutex };
 
@@ -585,10 +585,24 @@ void sfz::FilePool::waitForBackgroundLoading() noexcept
     // wakes up later it finds the queue empty, which it can cope with.
     while (startNextLoadingJob()) { }
 
-    for (auto& job : loadingJobs)
-        job.wait();
+    for (auto& job : loadingJobs) {
+        if (interrupt == nullptr) {
+            job.wait();
+            continue;
+        }
+
+        while (!is_ready(job)) {
+            // Leave the jobs in the list. They go on writing to the file data, so whoever clears it
+            // later has to wait for them.
+            if (interrupt(data))
+                return false;
+
+            job.wait_for(std::chrono::milliseconds(config::loadingInterruptPeriod));
+        }
+    }
 
     loadingJobs.clear();
+    return true;
 }
 
 void sfz::FilePool::raiseCurrentThreadPriority() noexcept
