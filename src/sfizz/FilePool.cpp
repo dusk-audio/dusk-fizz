@@ -158,9 +158,13 @@ bool streamFromFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, std:
 }
 
 // Tells a file that ends early every time, which plays as far as it goes, from one that
-// was lost or damaged on the way
-bool canReadWholeFile(const fs::path& path)
+// was lost, cut or damaged since its size was taken
+bool canReadWholeFile(const fs::path& path, std::uintmax_t size)
 {
+    std::error_code ec;
+    if (fs::file_size(path, ec) != size || ec)
+        return false;
+
     fs::ifstream stream(path, std::ios::binary);
     std::vector<char> block(65536);
     while (stream.read(block.data(), static_cast<std::streamsize>(block.size()))) { }
@@ -357,8 +361,13 @@ bool sfz::FilePool::preloadFile(const FileId& fileId, uint32_t maxOffset) noexce
             return min(frames, maxOffset + preloadSize);
     }();
 
+    std::error_code sizeError;
+    const auto fileSize = fs::file_size(file, sizeError);
+
     const auto existingFile = preloadedFiles.find(fileId);
     if (existingFile != preloadedFiles.end()) {
+        existingFile->second.information.end = fileInformation->end;
+        existingFile->second.fileSize = fileSize;
         if (framesToLoad > existingFile->second.preloadedData.getNumFrames()) {
             existingFile->second.information.maxOffset = maxOffset;
             preloadFromFile(*reader, existingFile->second, framesToLoad);
@@ -367,6 +376,7 @@ bool sfz::FilePool::preloadFile(const FileId& fileId, uint32_t maxOffset) noexce
     } else {
         fileInformation->sampleRate = static_cast<double>(reader->sampleRate());
         auto insertedPair = preloadedFiles.insert_or_assign(fileId, { {}, *fileInformation });
+        insertedPair.first->second.fileSize = fileSize;
         preloadFromFile(*reader, insertedPair.first->second, framesToLoad);
         insertedPair.first->second.status = FileData::Status::Preloaded;
         insertedPair.first->second.preloadCallCount++;
@@ -547,7 +557,12 @@ void sfz::FilePool::loadingJob(const QueuedFileData& data) noexcept
         return;
     }
 
-    if (streamFromFile(*reader, data.data->fileData, &data.data->availableFrames) || canReadWholeFile(file)) {
+    // A file that was cut or replaced since the preload can be sound and still end before the
+    // regions do
+    const bool isShorter = reader->frames() < static_cast<uint32_t>(data.data->information.end + 1);
+    const bool isRead = streamFromFile(*reader, data.data->fileData, &data.data->availableFrames)
+        || canReadWholeFile(file, data.data->fileSize);
+    if (isRead && !isShorter) {
         data.data->status = FileData::Status::Done;
     } else {
         data.data->status = FileData::Status::Incomplete;

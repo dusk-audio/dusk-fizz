@@ -2305,6 +2305,11 @@ public:
     }
     fs::path path() const { return directory_ / "kick.flac"; }
     void putBack() { fs::copy_file(original_, path(), fs::copy_options::overwrite_existing); }
+    void replaceWithShorter()
+    {
+        fs::copy_file(fs::current_path() / "tests/TestFiles/root_key_38.flac", path(),
+            fs::copy_options::overwrite_existing);
+    }
     void prepare(sfz::Synth& synth, uint32_t preloadSize = 256) const
     {
         synth.enableFreeWheeling();
@@ -2382,6 +2387,32 @@ TEST_CASE("[Synth] A sample file that is gone is not counted while all of it is 
     fs::remove(sample.path());
     REQUIRE( LosableSample::playToTheEnd(synth) == expected );
     REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+}
+
+TEST_CASE("[Synth] A sample file that got shorter since it was preloaded is counted until it is back")
+{
+    LosableSample sample;
+    sfz::Synth reference;
+    sample.prepare(reference);
+    const auto expected = LosableSample::playToTheEnd(reference);
+
+    sfz::Synth synth;
+    sample.prepare(synth);
+
+    SECTION("Cut off")
+    {
+        fs::resize_file(sample.path(), fs::file_size(sample.path()) / 2);
+    }
+    SECTION("Replaced by a sound one")
+    {
+        sample.replaceWithShorter();
+    }
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+
+    sample.putBack();
+    REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
 }
 
 #if !defined(_WIN32)

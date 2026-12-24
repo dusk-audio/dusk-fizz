@@ -43,6 +43,7 @@
 #include <atomic_queue/atomic_queue.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <thread>
 #include <future>
 #include <memory>
@@ -92,6 +93,7 @@ struct FileData
         information = std::move(other.information);
         preloadedData = std::move(other.preloadedData);
         wholeFilePreloaded = other.wholeFilePreloaded;
+        fileSize = other.fileSize;
         fileData = std::move(other.fileData);
         preloadCallCount = other.preloadCallCount;
         availableFrames = other.availableFrames.load();
@@ -104,6 +106,7 @@ struct FileData
         information = std::move(other.information);
         preloadedData = std::move(other.preloadedData);
         wholeFilePreloaded = other.wholeFilePreloaded;
+        fileSize = other.fileSize;
         fileData = std::move(other.fileData);
         preloadCallCount = other.preloadCallCount;
         availableFrames = other.availableFrames.load();
@@ -114,6 +117,7 @@ struct FileData
 
     FileAudioBuffer preloadedData;
     bool wholeFilePreloaded { false };
+    std::uintmax_t fileSize { 0 }; // on disk when the information was read
     FileInformation information;
     FileAudioBuffer fileData {};
     int preloadCallCount { 0 };
