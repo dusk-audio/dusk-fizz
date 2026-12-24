@@ -344,6 +344,11 @@ public:
      * risk building up.
      */
     void triggerGarbageCollection() noexcept;
+    /**
+     * @brief Get the number of times a file could not be read when a voice needed the
+     * rest of it. Such a voice ends where the preloaded data does. Only goes up.
+     */
+    unsigned getNumFailedLoads() const noexcept { return failedLoads; }
 private:
 
     absl::optional<sfz::FileInformation> checkExistingFileInformation(const FileId& fileId) noexcept;
@@ -383,6 +388,7 @@ private:
     void loadingJob(const QueuedFileData& data) noexcept;
     std::mutex loadingJobsMutex;
     std::vector<std::future<void>> loadingJobs;
+    std::atomic<unsigned> failedLoads { 0 };
     std::thread dispatchThread { &FilePool::dispatchingJob, this };
     std::thread garbageThread { &FilePool::garbageJob, this };
 

@@ -290,6 +290,11 @@ void sfizz_set_freewheeling_interrupt(sfizz_synth_t* synth, sfizz_interrupt_t* i
     synth->synth.setFreeWheelingInterrupt(interrupt, data);
 }
 
+unsigned sfizz_get_num_failed_sample_loads(sfizz_synth_t* synth)
+{
+    return synth->synth.getNumFailedSampleLoads();
+}
+
 char* sfizz_get_unknown_opcodes(sfizz_synth_t* synth)
 {
     const auto unknownOpcodes = synth->synth.getUnknownOpcodes();

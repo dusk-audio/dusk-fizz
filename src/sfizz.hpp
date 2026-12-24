@@ -901,6 +901,20 @@ public:
     void setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept;
 
     /**
+     * @brief Return the number of times a sample file could not be read when a voice needed
+     * the rest of it. Such a voice is cut short. The number only goes up.
+     *
+     * In freewheeling mode a rendered block accounts for every file its voices needed, so
+     * comparing the number before and after a render tells whether the render is complete.
+     *
+     * @since 1.2.4
+     *
+     * @par Thread-safety constraints
+     * - the function can be invoked from any thread
+     */
+    unsigned getNumFailedSampleLoads() const noexcept;
+
+    /**
      * @brief Check if the SFZ should be reloaded.
      *
      * Depending on the platform this can create file descriptors.

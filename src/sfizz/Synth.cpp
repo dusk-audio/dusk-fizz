@@ -2126,6 +2126,12 @@ void Synth::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) 
     impl.freeWheelingInterruptData_ = data;
 }
 
+unsigned Synth::getNumFailedSampleLoads() const noexcept
+{
+    Impl& impl = *impl_;
+    return impl.resources_.getFilePool().getNumFailedLoads();
+}
+
 void Synth::Impl::resetAllControllers(int delay) noexcept
 {
     MidiState& midiState = resources_.getMidiState();

@@ -972,6 +972,21 @@ typedef bool (sfizz_interrupt_t)(void* data);
 SFIZZ_EXPORTED_API void sfizz_set_freewheeling_interrupt(sfizz_synth_t* synth, sfizz_interrupt_t* interrupt, void* data);
 
 /**
+ * @brief Return the number of times a sample file could not be read when a voice needed the rest of it.
+ *
+ * Such a voice is cut short. The number only goes up. In freewheeling mode a rendered block accounts
+ * for every file its voices needed, so comparing the number before and after a render tells whether
+ * the render is complete.
+ * @since 1.2.4
+ *
+ * @param synth      The synth.
+ *
+ * @par Thread-safety constraints
+ * - the function can be invoked from any thread
+ */
+SFIZZ_EXPORTED_API unsigned sfizz_get_num_failed_sample_loads(sfizz_synth_t* synth);
+
+/**
  * @brief Return a comma separated list of unknown opcodes.
  *
  * The caller has to free() the string returned. This function allocates memory,

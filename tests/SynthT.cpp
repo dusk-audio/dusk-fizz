@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <random>
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -2281,6 +2282,43 @@ TEST_CASE("[Synth] A file cannot use the CC number after the last one")
     past.hdNoteOn(0, 60, 1.0f);
     past.renderBlock(buffer);
     REQUIRE( past.getNumActiveVoices() == 1 );
+}
+
+TEST_CASE("[Synth] A sample file that is gone when a voice needs the rest of it is counted")
+{
+    constexpr int blockSize { 1024 };
+    const fs::path original = fs::current_path() / "tests/TestFiles/kick.flac";
+    const fs::path directory = fs::temp_directory_path()
+        / ("sfizz_missing_sample_" + std::to_string(std::random_device {}()));
+    fs::create_directories(directory);
+    const fs::path sample = directory / "kick.flac";
+    fs::copy_file(original, sample);
+
+    sfz::Synth synth;
+    synth.enableFreeWheeling();
+    synth.setSampleRate(44100);
+    synth.setSamplesPerBlock(blockSize);
+    synth.setPreloadSize(256);
+    synth.loadSfzString(directory / "missing.sfz", "<region> loop_mode=one_shot sample=kick.flac");
+    REQUIRE( synth.getNumPreloadedSamples() == 1 );
+
+    sfz::AudioBuffer<float> buffer { 2, blockSize };
+    fs::remove(sample);
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+    synth.noteOn(0, 60, 127);
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+
+    // Back in place the file plays, and is not counted again
+    fs::copy_file(original, sample);
+    synth.allSoundOff();
+    synth.noteOn(0, 60, 127);
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+
+    std::error_code ec;
+    fs::remove_all(directory, ec);
 }
 
 #if !defined(_WIN32)

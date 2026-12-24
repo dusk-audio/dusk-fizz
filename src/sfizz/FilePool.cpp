@@ -37,6 +37,7 @@
 #include <absl/strings/match.h>
 #include <absl/memory/memory.h>
 #include <algorithm>
+#include <fstream>
 #include <memory>
 #include <thread>
 #include <system_error>
@@ -98,7 +99,8 @@ sfz::FileAudioBuffer readFromFile(sfz::AudioReader& reader, uint32_t numFrames)
     return baseBuffer;
 }
 
-void streamFromFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, std::atomic<size_t>* filledFrames = nullptr)
+// Returns false if the file had fewer frames than it says it has
+bool streamFromFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, std::atomic<size_t>* filledFrames = nullptr)
 {
     const auto numFrames = static_cast<size_t>(reader.frames());
     const auto numChannels = reader.channels();
@@ -139,6 +141,18 @@ void streamFromFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, std:
         if (filledFrames != nullptr)
             filledFrames->fetch_add(outputChunkSize);
     }
+
+    return inputFrameCounter == numFrames;
+}
+
+// Tells a file that ends early every time, which plays as far as it goes, from one that
+// was lost or damaged on the way
+bool canReadWholeFile(const fs::path& path)
+{
+    fs::ifstream stream(path, std::ios::binary);
+    std::vector<char> block(65536);
+    while (stream.read(block.data(), static_cast<std::streamsize>(block.size()))) { }
+    return stream.eof() && !stream.bad();
 }
 
 sfz::FilePool::FilePool()
@@ -482,6 +496,7 @@ void sfz::FilePool::loadingJob(const QueuedFileData& data) noexcept
 
     if (readError) {
         DBG("[sfizz] reading the file errored for " << *id << " with code " << readError << ": " << readError.message());
+        ++failedLoads;
         return;
     }
 
@@ -508,7 +523,8 @@ void sfz::FilePool::loadingJob(const QueuedFileData& data) noexcept
     if (!data.data->status.compare_exchange_strong(currentStatus, FileData::Status::Streaming))
         return;
 
-    streamFromFile(*reader, data.data->fileData, &data.data->availableFrames);
+    if (!streamFromFile(*reader, data.data->fileData, &data.data->availableFrames) && !canReadWholeFile(file))
+        ++failedLoads;
 
     data.data->status = FileData::Status::Done;
 

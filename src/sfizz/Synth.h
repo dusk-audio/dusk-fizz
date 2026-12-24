@@ -637,6 +637,13 @@ public:
      * @param data         The opaque data pointer which is passed to the function.
      */
     void setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept;
+    /**
+     * @brief Get the number of times a sample file could not be read when a voice needed
+     * the rest of it. Such a voice is cut short. Only goes up.
+     *
+     * In freewheeling mode a rendered block accounts for every file its voices needed.
+     */
+    unsigned getNumFailedSampleLoads() const noexcept;
 
     Resources& getResources() noexcept;
     const Resources& getResources() const noexcept;
