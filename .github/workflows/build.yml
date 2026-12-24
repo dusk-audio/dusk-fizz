@@ -18,6 +18,7 @@ jobs:
           cmake -S . -B build \
             -D CMAKE_BUILD_TYPE=Release \
             -D SFIZZ_TESTS=ON \
+            -D SFIZZ_RELEASE_ASSERTS=ON \
             -D SFIZZ_JACK=OFF \
             -D SFIZZ_RENDER=OFF \
             -D SFIZZ_DEMOS=OFF \
