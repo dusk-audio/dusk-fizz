@@ -66,8 +66,44 @@
 // Debug message
 #include <iostream>
 #if !defined(NDEBUG) || defined(SFIZZ_ENABLE_RELEASE_DBG)
+#include <cstdio>
 #include <iomanip>
-#define DBG(ostream) do { std::cerr << std::fixed << std::setprecision(2) << ostream << '\n'; } while (0)
+#include <streambuf>
+
+namespace sfz {
+
+/**
+ * @brief One debug message, written in a single call when it goes out of scope.
+ *
+ * Voices and file loading jobs log from their own threads. Through std::cerr
+ * they would change its format flags at the same time and mix their lines. The
+ * text stays on the stack because the audio thread logs too. What does not fit
+ * is cut.
+ */
+class DebugLine : private std::streambuf, public std::ostream {
+public:
+    explicit DebugLine(std::FILE* output = stderr)
+        : std::ostream(static_cast<std::streambuf*>(this)), output_(output)
+    {
+        setp(text_, text_ + sizeof(text_) - 1);
+        *this << std::fixed << std::setprecision(2);
+    }
+
+    ~DebugLine() override
+    {
+        char* const end = pptr();
+        *end = '\n';
+        std::fwrite(text_, 1, static_cast<size_t>(end + 1 - text_), output_);
+    }
+
+private:
+    std::FILE* output_;
+    char text_[1024];
+};
+
+} // namespace sfz
+
+#define DBG(ostream) do { sfz::DebugLine debugLine; debugLine << ostream; } while (0)
 #else
 #define DBG(ostream) do { if (0) { std::cerr << ostream; } } while (0)
 #endif
