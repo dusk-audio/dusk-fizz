@@ -2205,6 +2205,84 @@ TEST_CASE("[Synth] Freewheeling waits for samples that nobody has started to loa
     REQUIRE( cutShort == 0 );
 }
 
+TEST_CASE("[Synth] The host can send numbers which are out of range")
+{
+    constexpr int blockSize { 256 };
+    sfz::Synth synth;
+    synth.setSamplesPerBlock(blockSize);
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/out_of_range.sfz", R"(
+        <region> sample=*sine
+        <region> trigger=release sample=*sine
+    )");
+    sfz::AudioBuffer<float> buffer { 2, blockSize };
+
+    for (int note : { -1, 128, 100000 }) {
+        synth.hdNoteOn(0, note, 1.0f);
+        synth.hdNoteOff(0, note, 0.0f);
+        synth.hdPolyAftertouch(0, note, 0.5f);
+    }
+    for (int cc : { -1, int(sfz::config::numCCs), 100000 }) {
+        synth.hdcc(0, cc, 0.5f);
+        synth.automateHdcc(0, cc, 0.5f);
+        REQUIRE( synth.getHdcc(cc) == 0.0f );
+        REQUIRE( synth.getDefaultHdcc(cc) == 0.0f );
+    }
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumActiveVoices() == 0 );
+
+    synth.setNumVoices(0);
+    REQUIRE( synth.getNumVoices() == 1 );
+    synth.hdNoteOn(0, 127, 1.0f);
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumActiveVoices() == 1 );
+}
+
+TEST_CASE("[Synth] A file cannot use the CC number after the last one")
+{
+    constexpr int blockSize { 256 };
+    const auto sfzWithCC = [](int cc) {
+        const std::string n = std::to_string(cc);
+        return "<control> set_cc" + n + "=64 set_hdcc" + n + "=0.5 label_cc" + n + "=Knob\n"
+            "<region> sample=*sine lfo1_freq=1 lfo1_pitch=10"
+            " delay_oncc" + n + "=1 offset_oncc" + n + "=1 end_oncc" + n + "=1"
+            " loop_start_oncc" + n + "=1 loop_end_oncc" + n + "=1"
+            " lfo1_delay_oncc" + n + "=1 lfo1_fade_oncc" + n + "=1";
+    };
+    const auto load = [&](sfz::Synth& synth, int cc) {
+        synth.setSamplesPerBlock(blockSize);
+        synth.loadSfzString(fs::current_path() / "tests/TestFiles/cc_limit.sfz", sfzWithCC(cc));
+        REQUIRE( synth.getNumRegions() == 1 );
+    };
+    const auto hasLabel = [](const sfz::Synth& synth, int cc) {
+        return absl::c_any_of(synth.getCCLabels(),
+            [cc](const sfz::CCNamePair& label) { return label.first == cc; });
+    };
+
+    sfz::Synth last;
+    load(last, sfz::config::numCCs - 1);
+    REQUIRE( last.getDefaultHdcc(sfz::config::numCCs - 1) == 0.5f );
+    REQUIRE( hasLabel(last, sfz::config::numCCs - 1) );
+    REQUIRE( last.getRegionView(0)->delayCC.size() == 1 );
+    REQUIRE( last.getRegionView(0)->lfos[0].delayCC.size() == 1 );
+
+    sfz::Synth past;
+    load(past, sfz::config::numCCs);
+    REQUIRE( !hasLabel(past, sfz::config::numCCs) );
+    const sfz::Region& region = *past.getRegionView(0);
+    REQUIRE( region.delayCC.empty() );
+    REQUIRE( region.offsetCC.empty() );
+    REQUIRE( region.endCC.empty() );
+    REQUIRE( region.loopStartCC.empty() );
+    REQUIRE( region.loopEndCC.empty() );
+    REQUIRE( region.lfos[0].delayCC.empty() );
+    REQUIRE( region.lfos[0].fadeCC.empty() );
+
+    sfz::AudioBuffer<float> buffer { 2, blockSize };
+    past.hdNoteOn(0, 60, 1.0f);
+    past.renderBlock(buffer);
+    REQUIRE( past.getNumActiveVoices() == 1 );
+}
+
 #if !defined(_WIN32)
 namespace {
 // A sample on a drive that stops answering once the start of the file is preloaded. Until then the
