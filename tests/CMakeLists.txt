@@ -54,6 +54,7 @@ set(SFIZZ_TEST_SOURCES
     SwapAndPopT.cpp
     TuningT.cpp
     ConcurrencyT.cpp
+    DebugT.cpp
     ModulationsT.cpp
     LFOT.cpp
     MessagingT.cpp
