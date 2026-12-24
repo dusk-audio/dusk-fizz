@@ -285,6 +285,11 @@ void sfizz_disable_freewheeling(sfizz_synth_t* synth)
     synth->synth.disableFreeWheeling();
 }
 
+void sfizz_set_freewheeling_interrupt(sfizz_synth_t* synth, sfizz_interrupt_t* interrupt, void* data)
+{
+    synth->synth.setFreeWheelingInterrupt(interrupt, data);
+}
+
 char* sfizz_get_unknown_opcodes(sfizz_synth_t* synth)
 {
     const auto unknownOpcodes = synth->synth.getUnknownOpcodes();

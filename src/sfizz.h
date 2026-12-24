@@ -943,6 +943,35 @@ SFIZZ_EXPORTED_API void sfizz_enable_freewheeling(sfizz_synth_t* synth);
 SFIZZ_EXPORTED_API void sfizz_disable_freewheeling(sfizz_synth_t* synth);
 
 /**
+ * @brief Function which decides whether to stop waiting for the sample files.
+ * @since 1.2.4
+ *
+ * @param data  The opaque data pointer which was set along with the function.
+ *
+ * @return @true to stop waiting, @false to go on.
+ */
+typedef bool (sfizz_interrupt_t)(void* data);
+
+/**
+ * @brief Set a function which can cut short the wait for the sample files in freewheeling mode.
+ *
+ * It is called every few milliseconds during the wait, on the thread which renders, and the
+ * wait ends when it returns @true. The block is rendered with what is loaded by then, so voices
+ * may drop out. Use it to end a render early when the user cancels it.
+ *
+ * The function must not call into the synth.
+ * @since 1.2.4
+ *
+ * @param synth      The synth.
+ * @param interrupt  The function, or NULL to always wait to the end.
+ * @param data       The opaque data pointer which is passed to the function.
+ *
+ * @par Thread-safety constraints
+ * - @b RT: the function must be invoked from the Real-time thread
+ */
+SFIZZ_EXPORTED_API void sfizz_set_freewheeling_interrupt(sfizz_synth_t* synth, sfizz_interrupt_t* interrupt, void* data);
+
+/**
  * @brief Return a comma separated list of unknown opcodes.
  *
  * The caller has to free() the string returned. This function allocates memory,

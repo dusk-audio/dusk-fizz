@@ -882,6 +882,25 @@ public:
     void disableFreeWheeling() noexcept;
 
     /**
+     * @brief Set a function which can cut short the wait for the sample files in freewheeling mode.
+     *
+     * It is called every few milliseconds during the wait, on the thread which renders, and the
+     * wait ends when it returns true. The block is rendered with what is loaded by then, so voices
+     * may drop out. Use it to end a render early when the user cancels it.
+     *
+     * The function must not call into the synth.
+     *
+     * @since 1.2.4
+     *
+     * @param interrupt    The function, or null to always wait to the end.
+     * @param data         The opaque data pointer which is passed to the function.
+     *
+     * @par Thread-safety constraints
+     * - @b RT: the function must be invoked from the Real-time thread
+     */
+    void setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept;
+
+    /**
      * @brief Check if the SFZ should be reloaded.
      *
      * Depending on the platform this can create file descriptors.

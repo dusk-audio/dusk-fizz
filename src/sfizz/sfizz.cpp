@@ -327,6 +327,11 @@ void sfz::Sfizz::disableFreeWheeling() noexcept
     synth->synth.disableFreeWheeling();
 }
 
+void sfz::Sfizz::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept
+{
+    synth->synth.setFreeWheelingInterrupt(interrupt, data);
+}
+
 bool sfz::Sfizz::shouldReloadFile()
 {
     return synth->synth.shouldReloadFile();

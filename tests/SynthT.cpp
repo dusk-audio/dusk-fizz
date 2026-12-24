@@ -14,6 +14,14 @@
 #include "TestHelpers.h"
 #include "catch2/catch.hpp"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <future>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 using namespace Catch::literals;
 using namespace sfz::literals;
 
@@ -2196,3 +2204,114 @@ TEST_CASE("[Synth] Freewheeling waits for samples that nobody has started to loa
     }
     REQUIRE( cutShort == 0 );
 }
+
+#if !defined(_WIN32)
+namespace {
+// A sample on a drive that stops answering once the start of the file is preloaded. Until then the
+// file is a normal one. While it is stuck a named pipe has its place, and reading that blocks.
+class StuckSample {
+public:
+    explicit StuckSample(const fs::path& original)
+        : original_(original)
+        , directory_(fs::temp_directory_path() / ("sfizz_stuck_sample_" + std::to_string(getpid())))
+    {
+        fs::create_directories(directory_);
+        fs::copy_file(original_, path(), fs::copy_options::overwrite_existing);
+    }
+    ~StuckSample()
+    {
+        release();
+        std::error_code ec;
+        fs::remove_all(directory_, ec);
+    }
+    fs::path path() const { return directory_ / original_.filename(); }
+    bool block()
+    {
+        fs::remove(path());
+        if (mkfifo(path().c_str(), 0600) != 0)
+            return false;
+        // As long as this end is open a reader gets neither data nor the end of the file
+        pipe_ = open(path().c_str(), O_RDWR);
+        return pipe_ >= 0;
+    }
+    void release()
+    {
+        if (pipe_ < 0)
+            return;
+        // The reader takes the pipe for an empty file, which is no WAV file, and opens the path again
+        // to try the next format. The real file has to be there by then, and cannot be a WAV file.
+        const fs::path copy = directory_ / "copy";
+        fs::copy_file(original_, copy);
+        fs::rename(copy, path());
+        close(pipe_);
+        pipe_ = -1;
+    }
+
+private:
+    fs::path original_;
+    fs::path directory_;
+    int pipe_ { -1 };
+};
+}
+
+TEST_CASE("[Synth] The wait for samples when freewheeling can be interrupted")
+{
+    constexpr int blockSize { 1024 };
+    const auto prepare = [](sfz::Synth& synth, const fs::path& sample) {
+        synth.enableFreeWheeling();
+        synth.setSampleRate(44100);
+        synth.setSamplesPerBlock(blockSize);
+        synth.setPreloadSize(256);
+        synth.loadSfzString(sample.parent_path() / "interrupt.sfz",
+            "<region> loop_mode=one_shot sample=" + sample.filename().string());
+        REQUIRE( synth.getNumPreloadedSamples() == 1 );
+    };
+    const auto play = [](sfz::Synth& synth) {
+        std::vector<float> output;
+        sfz::AudioBuffer<float> buffer { 2, blockSize };
+        synth.noteOn(0, 60, 127);
+        for (int block = 0; block < 10; ++block) {
+            synth.renderBlock(buffer);
+            const auto left = buffer.getConstSpan(0);
+            output.insert(output.end(), left.begin(), left.end());
+        }
+        return output;
+    };
+
+    const fs::path original = fs::current_path() / "tests/TestFiles/kick.flac";
+    sfz::Synth synth;
+    StuckSample sample { original }; // after the synth, which cannot go while its file is stuck
+    prepare(synth, sample.path());
+    REQUIRE( sample.block() );
+
+    std::atomic<int> timesAsked { 0 };
+    synth.setFreeWheelingInterrupt(
+        [](void* data) { return ++*static_cast<std::atomic<int>*>(data) == 3; }, &timesAsked);
+
+    sfz::AudioBuffer<float> buffer { 2, blockSize };
+    const auto render = [&] { synth.renderBlock(buffer); };
+    synth.noteOn(0, 60, 127);
+    auto interrupted = std::async(std::launch::async, render);
+    const auto interruptedStatus = interrupted.wait_for(std::chrono::seconds(30));
+    if (interruptedStatus != std::future_status::ready)
+        sample.release();
+    interrupted.get();
+    REQUIRE( interruptedStatus == std::future_status::ready );
+    REQUIRE( timesAsked == 3 );
+
+    // The file is still being read, and the next wait has to know that
+    synth.setFreeWheelingInterrupt(nullptr, nullptr);
+    auto uninterrupted = std::async(std::launch::async, render);
+    const auto uninterruptedStatus = uninterrupted.wait_for(std::chrono::milliseconds(200));
+    sample.release();
+    uninterrupted.get();
+    REQUIRE( uninterruptedStatus == std::future_status::timeout );
+
+    // Nothing is lost for later notes, and a function that does not interrupt changes nothing
+    synth.allSoundOff();
+    synth.setFreeWheelingInterrupt([](void*) { return false; }, nullptr);
+    sfz::Synth reference;
+    prepare(reference, original);
+    REQUIRE( play(synth) == play(reference) );
+}
+#endif
