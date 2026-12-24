@@ -68,7 +68,8 @@ struct FileInformation {
 // Strict C++11 disallows member initialization if aggregate initialization is to be used...
 struct FileData
 {
-    enum class Status { Invalid, Preloaded, Streaming, Done };
+    // Incomplete is a load that is over and could not get the whole file
+    enum class Status { Invalid, Preloaded, Streaming, Done, Incomplete };
     FileData() = default;
     FileData(FileAudioBuffer preloaded, FileInformation info)
     : preloadedData(std::move(preloaded)), information(std::move(info))
@@ -90,6 +91,7 @@ struct FileData
         ASSERT(other.readerCount == 0); // Probably should not be moving this...
         information = std::move(other.information);
         preloadedData = std::move(other.preloadedData);
+        wholeFilePreloaded = other.wholeFilePreloaded;
         fileData = std::move(other.fileData);
         preloadCallCount = other.preloadCallCount;
         availableFrames = other.availableFrames.load();
@@ -101,6 +103,7 @@ struct FileData
         ASSERT(other.readerCount == 0); // Probably should not be moving this...
         information = std::move(other.information);
         preloadedData = std::move(other.preloadedData);
+        wholeFilePreloaded = other.wholeFilePreloaded;
         fileData = std::move(other.fileData);
         preloadCallCount = other.preloadCallCount;
         availableFrames = other.availableFrames.load();
@@ -110,6 +113,7 @@ struct FileData
     }
 
     FileAudioBuffer preloadedData;
+    bool wholeFilePreloaded { false };
     FileInformation information;
     FileAudioBuffer fileData {};
     int preloadCallCount { 0 };
@@ -346,7 +350,8 @@ public:
     void triggerGarbageCollection() noexcept;
     /**
      * @brief Get the number of times a file could not be read when a voice needed the
-     * rest of it. Such a voice ends where the preloaded data does. Only goes up.
+     * rest of it, or a voice was given what such a read had left. Such a voice is cut
+     * short. Only goes up.
      */
     unsigned getNumFailedLoads() const noexcept { return failedLoads; }
 private:

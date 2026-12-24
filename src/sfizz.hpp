@@ -906,6 +906,8 @@ public:
      *
      * In freewheeling mode a rendered block accounts for every file its voices needed, so
      * comparing the number before and after a render tells whether the render is complete.
+     * This does not hold for a render in which the function given to setFreeWheelingInterrupt()
+     * ended a wait: files may be missing from it that are not counted.
      *
      * @since 1.2.4
      *

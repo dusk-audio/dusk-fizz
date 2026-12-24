@@ -20,6 +20,7 @@
 #include <random>
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -2284,44 +2285,164 @@ TEST_CASE("[Synth] A file cannot use the CC number after the last one")
     REQUIRE( past.getNumActiveVoices() == 1 );
 }
 
+namespace {
+// A sample that a test can take away, put back or damage, and a synth that preloads the start of it
+class LosableSample {
+public:
+    static constexpr int blockSize { 1024 };
+
+    LosableSample()
+        : directory_(fs::temp_directory_path()
+            / ("sfizz_losable_sample_" + std::to_string(std::random_device {}())))
+    {
+        fs::create_directories(directory_);
+        putBack();
+    }
+    ~LosableSample()
+    {
+        std::error_code ec;
+        fs::remove_all(directory_, ec);
+    }
+    fs::path path() const { return directory_ / "kick.flac"; }
+    void putBack() { fs::copy_file(original_, path(), fs::copy_options::overwrite_existing); }
+    void prepare(sfz::Synth& synth, uint32_t preloadSize = 256) const
+    {
+        synth.enableFreeWheeling();
+        synth.setSampleRate(44100);
+        synth.setSamplesPerBlock(blockSize);
+        synth.setPreloadSize(preloadSize);
+        synth.loadSfzString(directory_ / "losable.sfz", "<region> loop_mode=one_shot sample=kick.flac");
+        REQUIRE( synth.getNumPreloadedSamples() == 1 );
+    }
+    static void playBlock(sfz::Synth& synth)
+    {
+        sfz::AudioBuffer<float> buffer { 2, blockSize };
+        synth.noteOn(0, 60, 127);
+        synth.renderBlock(buffer);
+    }
+    static std::vector<float> playToTheEnd(sfz::Synth& synth)
+    {
+        std::vector<float> output;
+        sfz::AudioBuffer<float> buffer { 2, blockSize };
+        synth.allSoundOff();
+        synth.noteOn(0, 60, 127);
+        for (int block = 0; block < 45; ++block) {
+            synth.renderBlock(buffer);
+            const auto left = buffer.getConstSpan(0);
+            output.insert(output.end(), left.begin(), left.end());
+        }
+        return output;
+    }
+
+private:
+    fs::path original_ { fs::current_path() / "tests/TestFiles/kick.flac" };
+    fs::path directory_;
+};
+constexpr int LosableSample::blockSize;
+}
+
 TEST_CASE("[Synth] A sample file that is gone when a voice needs the rest of it is counted")
 {
-    constexpr int blockSize { 1024 };
-    const fs::path original = fs::current_path() / "tests/TestFiles/kick.flac";
-    const fs::path directory = fs::temp_directory_path()
-        / ("sfizz_missing_sample_" + std::to_string(std::random_device {}()));
-    fs::create_directories(directory);
-    const fs::path sample = directory / "kick.flac";
-    fs::copy_file(original, sample);
-
+    LosableSample sample;
     sfz::Synth synth;
-    synth.enableFreeWheeling();
-    synth.setSampleRate(44100);
-    synth.setSamplesPerBlock(blockSize);
-    synth.setPreloadSize(256);
-    synth.loadSfzString(directory / "missing.sfz", "<region> loop_mode=one_shot sample=kick.flac");
-    REQUIRE( synth.getNumPreloadedSamples() == 1 );
+    sample.prepare(synth);
 
-    sfz::AudioBuffer<float> buffer { 2, blockSize };
-    fs::remove(sample);
+    sfz::AudioBuffer<float> buffer { 2, LosableSample::blockSize };
+    fs::remove(sample.path());
     synth.renderBlock(buffer);
     REQUIRE( synth.getNumFailedSampleLoads() == 0 );
-    synth.noteOn(0, 60, 127);
-    synth.renderBlock(buffer);
+    LosableSample::playBlock(synth);
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
 
     // Back in place the file plays, and is not counted again
-    fs::copy_file(original, sample);
+    sample.putBack();
     synth.allSoundOff();
-    synth.noteOn(0, 60, 127);
-    synth.renderBlock(buffer);
+    LosableSample::playBlock(synth);
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+}
 
-    std::error_code ec;
-    fs::remove_all(directory, ec);
+TEST_CASE("[Synth] A sample file that is gone is not counted while all of it is in memory")
+{
+    LosableSample sample;
+    sfz::Synth reference;
+    sample.prepare(reference);
+    const auto expected = LosableSample::playToTheEnd(reference);
+
+    sfz::Synth synth;
+    SECTION("Read for an earlier voice")
+    {
+        sample.prepare(synth);
+        LosableSample::playBlock(synth);
+    }
+    SECTION("Preloaded")
+    {
+        sample.prepare(synth, 1 << 20);
+    }
+
+    fs::remove(sample.path());
+    REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
 }
 
 #if !defined(_WIN32)
+namespace {
+// Lets this process open one more file at a time and no second one next to it
+class OneMoreFile {
+public:
+    OneMoreFile()
+    {
+        REQUIRE( getrlimit(RLIMIT_NOFILE, &before_) == 0 );
+        const int lowestFree = dup(STDIN_FILENO);
+        REQUIRE( lowestFree >= 0 );
+        close(lowestFree);
+        rlimit limit = before_;
+        limit.rlim_cur = static_cast<rlim_t>(lowestFree) + 1;
+        REQUIRE( setrlimit(RLIMIT_NOFILE, &limit) == 0 );
+    }
+    ~OneMoreFile() { setrlimit(RLIMIT_NOFILE, &before_); }
+
+private:
+    rlimit before_;
+};
+}
+
+TEST_CASE("[Synth] What a failed read left of a sample is counted for every voice that gets it")
+{
+    LosableSample sample;
+    sfz::Synth reference;
+    sample.prepare(reference);
+    const auto expected = LosableSample::playToTheEnd(reference);
+
+    fs::resize_file(sample.path(), fs::file_size(sample.path()) / 2);
+    sfz::Synth synth;
+    sample.prepare(synth);
+
+    SECTION("A file that ends early every time")
+    {
+        LosableSample::playBlock(synth);
+        LosableSample::playBlock(synth);
+        REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+    }
+    SECTION("A file that cannot be read to its end")
+    {
+        {
+            // The file opens and stops short, and the attempt to read it to its end does not get to open it
+            OneMoreFile limit;
+            LosableSample::playBlock(synth);
+        }
+        REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+
+        // The first voice still plays what there is, and the second one shares it
+        LosableSample::playBlock(synth);
+        REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+
+        // Once no voice does, a file that is back in place is read again
+        sample.putBack();
+        REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+        REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+    }
+}
+
 namespace {
 // A sample on a drive that stops answering once the start of the file is preloaded. Until then the
 // file is a normal one. While it is stuck a named pipe has its place, and reading that blocks.
