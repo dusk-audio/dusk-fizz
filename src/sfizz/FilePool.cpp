@@ -190,7 +190,8 @@ absl::optional<size_t> countFramesInFile(const fs::path& path, bool reverse, siz
 }
 
 // Tells a file that ends early every time, which plays as far as it goes, from one that was
-// lost, cut or damaged since its size was taken, and from a read that failed only once.
+// lost or cut since its size was taken, and from a read that failed only once. Damage that
+// leaves the size as it was looks like a file that has always ended early.
 // A reversed file gives nothing of a chunk that it lacks a part of, so where it ends depends
 // on the size of the chunks it was read in.
 bool endsEarlyEveryTime(const fs::path& path, bool reverse, std::uintmax_t size, size_t framesRead, size_t chunkSize)

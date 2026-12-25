@@ -2667,6 +2667,7 @@ void replaceFile(const fs::path& path, const std::string& bytes)
     fs::rename(copy, path);
 }
 
+#if !defined(SFIZZ_USE_SNDFILE)
 constexpr size_t flacHeaderSize { 42 };
 
 // A FLAC file can be read from a pipe when it has nothing between its header and the sound
@@ -2683,6 +2684,7 @@ std::string withoutFlacMetadata(const std::string& bytes)
     header[4] = static_cast<char>(byte(4) | 0x80);
     return header + bytes.substr(position);
 }
+#endif
 }
 
 TEST_CASE("[Synth] A sample file that cannot be read for its information is counted for each voice that needs it")
@@ -2728,6 +2730,8 @@ TEST_CASE("[Synth] A sample file that cannot be read for its information is coun
     REQUIRE( synth.getNumFailedSampleLoads() == 2 );
 }
 
+// The libsndfile reader opens the file fewer times than these wait for
+#if !defined(SFIZZ_USE_SNDFILE)
 TEST_CASE("[Synth] A short sample file that goes away while it is loaded is counted")
 {
     LosableSample sample { "root_key_38.flac" };
@@ -2790,6 +2794,7 @@ TEST_CASE("[Synth] A read that fails once is not taken for a file that ends earl
     REQUIRE( LosableSample::playToTheEnd(synth) == expected );
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
 }
+#endif
 
 TEST_CASE("[Synth] A failed read is counted for every voice that waited for it")
 {
