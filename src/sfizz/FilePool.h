@@ -355,7 +355,8 @@ public:
     /**
      * @brief Get the number of times a file could not be read when a voice needed the
      * rest of it, or a voice was given what such a read had left. Such a voice is cut
-     * short. Only goes up.
+     * short. A voice for a file that could not be read to preload it does not play, and
+     * counts too. Only goes up.
      */
     unsigned getNumFailedLoads() const noexcept { return failedLoads; }
 private:

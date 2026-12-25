@@ -2366,6 +2366,23 @@ TEST_CASE("[Synth] A sample file that is gone when a voice needs the rest of it 
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
 }
 
+TEST_CASE("[Synth] A sample file that cannot be read to preload it is counted for each voice that needs it")
+{
+    LosableSample sample;
+    fs::ofstream(sample.path(), std::ios::binary | std::ios::trunc) << "not a sound file";
+    sfz::Synth synth;
+    synth.enableFreeWheeling();
+    synth.setSamplesPerBlock(LosableSample::blockSize);
+    synth.loadSfzString(sample.path().parent_path() / "losable.sfz", "<region> loop_mode=one_shot sample=kick.flac");
+    REQUIRE( synth.getNumPreloadedSamples() == 0 );
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+}
+
 TEST_CASE("[Synth] A sample file that is gone is not counted while all of it is in memory")
 {
     LosableSample sample;
