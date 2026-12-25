@@ -317,7 +317,7 @@ absl::optional<sfz::FileInformation> getReaderInformation(sfz::AudioReader* read
         return {};
 
     sfz::FileInformation returnedValue;
-    returnedValue.end = static_cast<uint32_t>(reader->frames()) - 1;
+    returnedValue.end = static_cast<int64_t>(reader->frames()) - 1;
     returnedValue.sampleRate = static_cast<double>(reader->sampleRate());
     returnedValue.numChannels = static_cast<int>(channels);
 
@@ -495,6 +495,9 @@ sfz::FileDataHolder sfz::FilePool::loadFromRam(const FileId& fileId, const std::
     auto reader = createAudioReaderFromMemory(data.data(), data.size(), fileId.isReverse());
     std::error_code readError;
     auto fileInformation = getReaderInformation(reader.get(), readError);
+    if (!fileInformation)
+        return {};
+
     const auto frames = static_cast<uint32_t>(reader->frames());
     auto insertedPair = loadedFiles.insert_or_assign(fileId, {
         readFromFile(*reader, frames),

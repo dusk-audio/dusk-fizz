@@ -2427,6 +2427,35 @@ TEST_CASE("[Synth] A short sample file that ends early every time plays as far a
     REQUIRE( synth.getNumFailedSampleLoads() == 0 );
 }
 
+TEST_CASE("[Synth] A sample without any sound in it loads and plays nothing")
+{
+    LosableSample sample { "ramp_wave.wav" };
+    // The header of a WAV file, with the size of its data set to none
+    fs::resize_file(sample.path(), 44);
+    fs::fstream stream(sample.path(), std::ios::binary | std::ios::in | std::ios::out);
+    stream.seekp(40);
+    stream.write("\0\0\0\0", 4);
+    stream.close();
+
+    for (const char* opcodes : { "oscillator=on", "loop_mode=one_shot" }) {
+        sfz::Synth synth;
+        sample.load(synth, opcodes);
+        const auto output = LosableSample::playToTheEnd(synth);
+        REQUIRE( absl::c_all_of(output, [](float x) { return x == 0.0f; }) );
+        REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+    }
+}
+
+TEST_CASE("[Synth] An embedded sample with more than two channels is left out")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/embedded.sfz",
+        "<sample> name=three.wav "
+        "base64data=UklGRioAAABXQVZFZm10IBAAAAABAAMARKwAAJgJBAAGABAAZGF0YQYAAAAJAAkACQA=\n"
+        "<region> sample=three.wav <region> sample=*sine");
+    REQUIRE( synth.getNumRegions() == 1 );
+}
+
 TEST_CASE("[Files] A file that cannot be read is not loaded")
 {
     LosableSample sample { "root_key_38.wav" };
