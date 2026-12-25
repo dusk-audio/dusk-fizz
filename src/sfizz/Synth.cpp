@@ -1309,6 +1309,8 @@ void Synth::Impl::startVoice(Layer* layer, int delay, const TriggerEvent& trigge
     selectedVoice->reset();
     if (selectedVoice->startVoice(layer, delay, triggerEvent))
         ring.addVoiceToRing(selectedVoice);
+    else
+        selectedVoice->reset(); // It is only half set up, and rendering it would crash
 }
 
 void Synth::Impl::checkOffGroups(const Region* region, int delay, int number, bool chokedByCC)
