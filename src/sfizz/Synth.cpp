@@ -706,7 +706,11 @@ void Synth::Impl::finalizeSfzLoad()
     size_t currentRegionIndex = 0;
     size_t currentRegionCount = layers_.size();
 
-    absl::flat_hash_map<sfz::FileId, int64_t> filesToLoad;
+    struct FileToLoad {
+        absl::optional<FileInformation> information; // none if the file could not be read
+        int64_t maxOffset { 0 };
+    };
+    absl::flat_hash_map<sfz::FileId, FileToLoad> filesToLoad;
 
     auto removeCurrentRegion = [this, &currentRegionIndex, &currentRegionCount]() {
         const Region& region = layers_[currentRegionIndex]->getRegion();
@@ -734,21 +738,38 @@ void Synth::Impl::finalizeSfzLoad()
         absl::optional<FileInformation> fileInformation;
 
         if (!region.isGenerator()) {
-            if (!filePool.checkSampleId(*region.sampleId)) {
-                removeCurrentRegion();
-                continue;
+            // All regions of a file have to agree on what is in it, and on whether it can be read
+            auto known = filesToLoad.find(*region.sampleId);
+            if (known == filesToLoad.end()) {
+                if (!filePool.checkSampleId(*region.sampleId)) {
+                    removeCurrentRegion();
+                    continue;
+                }
+                known = filesToLoad.find(*region.sampleId); // The check may have corrected the name
             }
 
-            fileInformation = filePool.getFileInformation(*region.sampleId);
-            if (!fileInformation) {
-                removeCurrentRegion();
-                continue;
+            if (known != filesToLoad.end()) {
+                fileInformation = known->second.information;
+            } else {
+                std::error_code readError;
+                fileInformation = filePool.getFileInformation(*region.sampleId, readError);
+                if (!fileInformation && !readError) {
+                    removeCurrentRegion();
+                    continue;
+                }
             }
 
-            region.hasWavetableSample = fileInformation->wavetable.has_value();
+            FileDataHolder sample;
+            if (fileInformation && fileInformation->end < config::wavetableMaxFrames) {
+                sample = filePool.loadFile(*region.sampleId);
+                fileInformation.reset();
+                if (sample)
+                    fileInformation = sample->information;
+            }
 
-            if (fileInformation->end < config::wavetableMaxFrames) {
-                auto sample = filePool.loadFile(*region.sampleId);
+            region.hasWavetableSample = fileInformation && fileInformation->wavetable;
+
+            if (sample) {
                 bool allZeros = true;
                 int numChannels = sample->information.numChannels;
                 for (int i = 0; i < numChannels; ++i) {
@@ -763,7 +784,11 @@ void Synth::Impl::finalizeSfzLoad()
             }
         }
 
-        if (!region.isOscillator()) {
+        if (!region.isGenerator() && !fileInformation) {
+            // The region stays without its file, so that the voices which need it are counted
+            filesToLoad[*region.sampleId].information.reset();
+        }
+        else if (!region.isOscillator()) {
             region.sampleEnd = min(region.sampleEnd, fileInformation->end);
 
             if (fileInformation->hasLoop) {
@@ -802,13 +827,12 @@ void Synth::Impl::finalizeSfzLoad()
             }();
 
             auto& toLoad = filesToLoad[*region.sampleId];
-            toLoad = max(toLoad, maxOffset);
+            toLoad.information = fileInformation;
+            toLoad.maxOffset = max(toLoad.maxOffset, maxOffset);
         }
         else if (!region.isGenerator()) {
-            if (!wavePool.createFileWave(filePool, std::string(region.sampleId->filename()))) {
-                removeCurrentRegion();
-                continue;
-            }
+            if (!wavePool.createFileWave(filePool, std::string(region.sampleId->filename())))
+                filesToLoad[*region.sampleId].information.reset();
         }
 
         if (region.lastKeyswitch) {
@@ -891,8 +915,10 @@ void Synth::Impl::finalizeSfzLoad()
     if (reloading)
         filePool.resetPreloadCallCounts();
 
-    for (const auto& toLoad: filesToLoad)
-        filePool.preloadFile(toLoad.first, toLoad.second);
+    for (const auto& toLoad: filesToLoad) {
+        if (toLoad.second.information)
+            filePool.preloadFile(toLoad.first, *toLoad.second.information, toLoad.second.maxOffset);
+    }
 
     // Remove preloaded data with no linked regions
     if (reloading)

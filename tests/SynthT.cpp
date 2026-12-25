@@ -8,6 +8,7 @@
 #include "sfizz/Region.h"
 #include "sfizz/Layer.h"
 #include "sfizz/SisterVoiceRing.h"
+#include "sfizz/FilePool.h"
 #include "sfizz/SfzHelpers.h"
 #include "sfizz/utility/NumericId.h"
 #include "BitArray.h"
@@ -18,6 +19,7 @@
 #include <chrono>
 #include <future>
 #include <random>
+#include <thread>
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/resource.h>
@@ -2291,8 +2293,9 @@ class LosableSample {
 public:
     static constexpr int blockSize { 1024 };
 
-    LosableSample()
-        : directory_(fs::temp_directory_path()
+    explicit LosableSample(const std::string& name = "kick.flac")
+        : original_(fs::current_path() / "tests/TestFiles" / name)
+        , directory_(fs::temp_directory_path()
             / ("sfizz_losable_sample_" + std::to_string(std::random_device {}())))
     {
         fs::create_directories(directory_);
@@ -2303,20 +2306,25 @@ public:
         std::error_code ec;
         fs::remove_all(directory_, ec);
     }
-    fs::path path() const { return directory_ / "kick.flac"; }
+    fs::path path() const { return directory_ / original_.filename(); }
     void putBack() { fs::copy_file(original_, path(), fs::copy_options::overwrite_existing); }
     void replaceWithShorter()
     {
         fs::copy_file(fs::current_path() / "tests/TestFiles/root_key_38.flac", path(),
             fs::copy_options::overwrite_existing);
     }
-    void prepare(sfz::Synth& synth, uint32_t preloadSize = 256) const
+    void load(sfz::Synth& synth, const std::string& opcodes, uint32_t preloadSize = 256) const
     {
         synth.enableFreeWheeling();
         synth.setSampleRate(44100);
         synth.setSamplesPerBlock(blockSize);
         synth.setPreloadSize(preloadSize);
-        synth.loadSfzString(directory_ / "losable.sfz", "<region> loop_mode=one_shot sample=kick.flac");
+        synth.loadSfzString(directory_ / "losable.sfz",
+            "<region> " + opcodes + " sample=" + original_.filename().string());
+    }
+    void prepare(sfz::Synth& synth, uint32_t preloadSize = 256) const
+    {
+        load(synth, "loop_mode=one_shot", preloadSize);
         REQUIRE( synth.getNumPreloadedSamples() == 1 );
     }
     static void playBlock(sfz::Synth& synth)
@@ -2333,14 +2341,16 @@ public:
         synth.noteOn(0, 60, 127);
         for (int block = 0; block < 45; ++block) {
             synth.renderBlock(buffer);
-            const auto left = buffer.getConstSpan(0);
-            output.insert(output.end(), left.begin(), left.end());
+            for (int channel = 0; channel < 2; ++channel) {
+                const auto samples = buffer.getConstSpan(channel);
+                output.insert(output.end(), samples.begin(), samples.end());
+            }
         }
         return output;
     }
 
 private:
-    fs::path original_ { fs::current_path() / "tests/TestFiles/kick.flac" };
+    fs::path original_;
     fs::path directory_;
 };
 constexpr int LosableSample::blockSize;
@@ -2381,6 +2391,62 @@ TEST_CASE("[Synth] A sample file that cannot be read to preload it is counted fo
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
     LosableSample::playBlock(synth);
     REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+}
+
+TEST_CASE("[Synth] A wavetable file that cannot be read is counted for each voice that needs it")
+{
+    LosableSample sample { "ramp_wave.wav" };
+    sfz::Synth reference;
+    sample.load(reference, "oscillator=on");
+    const auto expected = LosableSample::playToTheEnd(reference);
+    REQUIRE( reference.getNumFailedSampleLoads() == 0 );
+
+    fs::ofstream(sample.path(), std::ios::binary | std::ios::trunc) << "not a sound file";
+    sfz::Synth synth;
+    sample.load(synth, "oscillator=on");
+    REQUIRE( synth.getNumRegions() == 1 );
+    LosableSample::playBlock(synth);
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+    REQUIRE( synth.getNumActiveVoices() == 0 );
+
+    sample.putBack();
+    sample.load(synth, "oscillator=on");
+    REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+}
+
+TEST_CASE("[Synth] A short sample file that ends early every time plays as far as it goes")
+{
+    LosableSample sample { "root_key_38.wav" };
+    fs::resize_file(sample.path(), fs::file_size(sample.path()) / 2);
+    sfz::Synth synth;
+    sample.prepare(synth);
+    const auto output = LosableSample::playToTheEnd(synth);
+    REQUIRE( absl::c_any_of(output, [](float x) { return x != 0.0f; }) );
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+}
+
+TEST_CASE("[Files] A file that cannot be read is not loaded")
+{
+    LosableSample sample { "root_key_38.wav" };
+    sfz::FilePool pool;
+    pool.setRootDirectory(sample.path().parent_path());
+    const sfz::FileId id { "root_key_38.wav" };
+
+    SECTION("Not a sound file")
+    {
+        fs::ofstream(sample.path(), std::ios::binary | std::ios::trunc) << "not a sound file";
+    }
+    SECTION("Gone")
+    {
+        fs::remove(sample.path());
+    }
+    REQUIRE( !pool.loadFile(id) );
+    REQUIRE( pool.getNumPreloadedSamples() == 0 );
+
+    sample.putBack();
+    REQUIRE( pool.loadFile(id) );
 }
 
 TEST_CASE("[Synth] A sample file that is gone is not counted while all of it is in memory")
@@ -2432,6 +2498,52 @@ TEST_CASE("[Synth] A sample file that got shorter since it was preloaded is coun
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
 }
 
+TEST_CASE("[Synth] A change of the preload size does not take another file for the sample")
+{
+    LosableSample sample;
+    sfz::Synth reference;
+    sample.prepare(reference);
+    const auto expected = LosableSample::playToTheEnd(reference);
+
+    sfz::Synth synth;
+    sample.prepare(synth);
+
+    SECTION("A shorter one")
+    {
+        sample.replaceWithShorter();
+    }
+    SECTION("None")
+    {
+        fs::remove(sample.path());
+    }
+    synth.setPreloadSize(1 << 20);
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+
+    sample.putBack();
+    REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+}
+
+TEST_CASE("[Synth] What a failed read left of a sample is freed when the next one does not open the file")
+{
+    LosableSample sample;
+    sfz::Synth synth;
+    sample.prepare(synth);
+    const int allocatedBytes = synth.getAllocatedBytes();
+
+    sample.replaceWithShorter();
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+    REQUIRE( synth.getAllocatedBytes() > allocatedBytes );
+
+    synth.allSoundOff();
+    fs::remove(sample.path());
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+    REQUIRE( synth.getAllocatedBytes() == allocatedBytes );
+}
+
 #if !defined(_WIN32)
 namespace {
 // Lets this process open one more file at a time and no second one next to it
@@ -2452,6 +2564,247 @@ public:
 private:
     rlimit before_;
 };
+}
+
+namespace {
+// A named pipe in the place of a sample. Whoever opens the sample waits there for the test, which
+// can change what is in that place before the reader gets any data or the end of the file.
+class SamplePipe {
+public:
+    explicit SamplePipe(const fs::path& path)
+        : path_(path)
+    {
+        const fs::path pipe = path_.parent_path() / "pipe";
+        REQUIRE( mkfifo(pipe.c_str(), 0600) == 0 );
+        fs::rename(pipe, path_);
+    }
+    ~SamplePipe()
+    {
+        if (hasEnded_)
+            return;
+        // A test that failed leaves nobody waiting here
+        if (!isOpen())
+            open();
+        std::error_code ec;
+        fs::remove(path_, ec);
+        end();
+    }
+    bool isOpen() const { return end_ >= 0; }
+    // Returns once a reader has the pipe open
+    void waitForReader()
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!open() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        REQUIRE( isOpen() );
+    }
+    void write(const std::string& data)
+    {
+        REQUIRE( ::write(end_, data.data(), data.size()) == static_cast<ssize_t>(data.size()) );
+    }
+    void end()
+    {
+        if (isOpen())
+            close(end_);
+        end_ = -1;
+        hasEnded_ = true;
+    }
+
+private:
+    bool open()
+    {
+        end_ = ::open(path_.c_str(), O_WRONLY | O_NONBLOCK); // fails while there is no reader
+        if (isOpen())
+            fcntl(end_, F_SETFL, 0);
+        return isOpen();
+    }
+
+    fs::path path_;
+    int end_ { -1 };
+    bool hasEnded_ { false };
+};
+
+std::string readBytes(const fs::path& path)
+{
+    fs::ifstream stream(path, std::ios::binary);
+    return { std::istreambuf_iterator<char>(stream), {} };
+}
+
+// In one step, for a reader that is about to open the file
+void replaceFile(const fs::path& path, const std::string& bytes)
+{
+    const fs::path copy = path.parent_path() / "copy";
+    fs::ofstream(copy, std::ios::binary) << bytes;
+    fs::rename(copy, path);
+}
+
+constexpr size_t flacHeaderSize { 42 };
+
+// A FLAC file can be read from a pipe when it has nothing between its header and the sound
+std::string withoutFlacMetadata(const std::string& bytes)
+{
+    const auto byte = [&](size_t i) { return static_cast<unsigned char>(bytes[i]); };
+    size_t position { 4 };
+    bool isLast { false };
+    while (!isLast) {
+        isLast = byte(position) & 0x80;
+        position += 4 + (byte(position + 1) << 16 | byte(position + 2) << 8 | byte(position + 3));
+    }
+    std::string header = bytes.substr(0, flacHeaderSize);
+    header[4] = static_cast<char>(byte(4) | 0x80);
+    return header + bytes.substr(position);
+}
+}
+
+TEST_CASE("[Synth] A sample file that cannot be read for its information is counted for each voice that needs it")
+{
+    LosableSample sample { "looped_flute.wav" };
+    sfz::Synth reference;
+    sample.load(reference, "");
+    const auto expected = LosableSample::playToTheEnd(reference);
+
+    sfz::Synth synth;
+    SECTION("It did not open the first time")
+    {
+        const std::string bytes = readBytes(sample.path());
+        std::future<void> load;
+        SamplePipe pipe { sample.path() };
+        load = std::async(std::launch::async, [&] { sample.load(synth, ""); });
+        pipe.waitForReader();
+        replaceFile(sample.path(), bytes);
+        pipe.end();
+        load.get();
+    }
+    SECTION("It did not open again for its loops and root key")
+    {
+        OneMoreFile limit;
+        sample.load(synth, "");
+    }
+    SECTION("It is unknown whether it is there")
+    {
+        fs::remove(sample.path());
+        fs::create_symlink(sample.path().filename(), sample.path());
+        sample.load(synth, "");
+        fs::remove(sample.path());
+        sample.putBack();
+    }
+    REQUIRE( synth.getNumRegions() == 1 );
+    LosableSample::playBlock(synth);
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+    REQUIRE( synth.getNumActiveVoices() == 0 );
+
+    sample.load(synth, "");
+    REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+}
+
+TEST_CASE("[Synth] A short sample file that goes away while it is loaded is counted")
+{
+    LosableSample sample { "root_key_38.flac" };
+    const std::string bytes = withoutFlacMetadata(readBytes(sample.path()));
+    sfz::Synth synth;
+    std::future<void> load;
+    SamplePipe wavAttempt { sample.path() };
+    load = std::async(std::launch::async, [&] { sample.load(synth, "loop_mode=one_shot"); });
+    wavAttempt.waitForReader();
+    SamplePipe flacAttempt { sample.path() };
+    wavAttempt.end();
+    flacAttempt.waitForReader();
+    SamplePipe metadata { sample.path() };
+    flacAttempt.write(bytes);
+    metadata.waitForReader();
+    flacAttempt.end();
+    fs::remove(sample.path());
+    metadata.end();
+    load.get();
+
+    REQUIRE( synth.getNumRegions() == 1 );
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+}
+
+TEST_CASE("[Synth] A read that fails once is not taken for a file that ends early every time")
+{
+    LosableSample sample;
+    const std::string bytes = withoutFlacMetadata(readBytes(sample.path()));
+    replaceFile(sample.path(), bytes);
+    sfz::Synth reference;
+    sample.prepare(reference);
+    const auto expected = LosableSample::playToTheEnd(reference);
+
+    sfz::Synth synth;
+    sample.prepare(synth);
+    SamplePipe wavAttempt { sample.path() };
+    synth.noteOn(0, 60, 127);
+    wavAttempt.waitForReader();
+    SamplePipe flacAttempt { sample.path() };
+    wavAttempt.end();
+    flacAttempt.waitForReader();
+    SECTION("It gave a part of the file, and the file is whole")
+    {
+        flacAttempt.write(bytes.substr(0, bytes.size() / 2));
+        replaceFile(sample.path(), bytes);
+    }
+    SECTION("It gave nothing, and the file does not open again")
+    {
+        flacAttempt.write(bytes.substr(0, flacHeaderSize));
+        replaceFile(sample.path(), std::string(bytes.size(), 'x'));
+    }
+    flacAttempt.end();
+
+    sfz::AudioBuffer<float> buffer { 2, LosableSample::blockSize };
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+
+    replaceFile(sample.path(), bytes);
+    REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+}
+
+TEST_CASE("[Synth] A failed read is counted for every voice that waited for it")
+{
+    LosableSample sample;
+    sfz::Synth reference;
+    sample.prepare(reference);
+    const auto expected = LosableSample::playToTheEnd(reference);
+
+    sfz::Synth synth;
+    sample.prepare(synth);
+    SamplePipe pipe { sample.path() };
+    for (int voice = 0; voice < 3; ++voice)
+        synth.noteOn(0, 60, 127);
+    pipe.waitForReader();
+
+    // Leaves the jobs of the other voices the time to find the file loading
+    int timesAsked { 0 };
+    synth.setFreeWheelingInterrupt([](void* data) { return ++*static_cast<int*>(data) == 3; }, &timesAsked);
+    sfz::AudioBuffer<float> buffer { 2, LosableSample::blockSize };
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+    synth.setFreeWheelingInterrupt(nullptr, nullptr);
+
+    unsigned numFailed { 3 };
+    SECTION("It did not open")
+    {
+        fs::remove(sample.path());
+    }
+    SECTION("It ended early")
+    {
+        replaceFile(sample.path(), readBytes(fs::current_path() / "tests/TestFiles/root_key_38.flac"));
+    }
+    SECTION("It was whole after all")
+    {
+        replaceFile(sample.path(), readBytes(fs::current_path() / "tests/TestFiles/kick.flac"));
+        numFailed = 0;
+    }
+    pipe.end();
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getNumFailedSampleLoads() == numFailed );
+
+    sample.putBack();
+    REQUIRE( LosableSample::playToTheEnd(synth) == expected );
+    REQUIRE( synth.getNumFailedSampleLoads() == numFailed );
 }
 
 TEST_CASE("[Synth] What a failed read left of a sample is counted for every voice that gets it")

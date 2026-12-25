@@ -42,6 +42,8 @@ public:
     virtual size_t readNextBlock(float* buffer, size_t frames) = 0;
     virtual bool getInstrumentInfo(InstrumentInfo&) { return false; };
     virtual bool getWavetableInfo(WavetableInfo&) { return false; };
+    //! Whether the file could not be read for the instrument or wavetable information
+    virtual bool hasFailedMetadata() const { return false; };
 };
 
 typedef std::unique_ptr<AudioReader> AudioReaderPtr;

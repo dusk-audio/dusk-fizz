@@ -600,6 +600,7 @@ bool MetadataReader::Impl::extractUheWavetable(WavetableInfo &wt)
 struct FileMetadataReader::Impl {
     fs::path path;
     FILE_u stream_;
+    bool failed_ { false };
 };
 
 FileMetadataReader::FileMetadataReader(const fs::path& path)
@@ -610,6 +611,11 @@ FileMetadataReader::FileMetadataReader(const fs::path& path)
 
 FileMetadataReader::~FileMetadataReader()
 {
+}
+
+bool FileMetadataReader::hasFailed() const
+{
+    return impl_->failed_;
 }
 
 void FileMetadataReader::doClose()
@@ -626,8 +632,10 @@ bool FileMetadataReader::doOpen()
     FILE* stream = _wfopen(impl.path.wstring().c_str(), L"rb");
 #endif
 
-    if (!stream)
+    if (!stream) {
+        impl.failed_ = true;
         return false;
+    }
 
     impl_->stream_.reset(stream);
     return true;
@@ -635,7 +643,11 @@ bool FileMetadataReader::doOpen()
 
 size_t FileMetadataReader::doRead(void* ptr, size_t size, size_t n)
 {
-    return fread(ptr, size, n, impl_->stream_.get());
+    Impl& impl = *impl_;
+    const size_t count = fread(ptr, size, n, impl.stream_.get());
+    if (count < n && size > 0 && !feof(impl.stream_.get()))
+        impl.failed_ = true;
+    return count;
 }
 
 int FileMetadataReader::doSeek(long off, int whence)

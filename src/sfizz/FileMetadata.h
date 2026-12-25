@@ -141,6 +141,15 @@ public:
     bool isOpened();
 
     /**
+     * @brief Check if the file could not be opened or read at some point. What was
+     *  extracted from it may then lack something that is in the file.
+     *
+     * @return true
+     * @return false
+     */
+    virtual bool hasFailed() const { return false; }
+
+    /**
      * @brief Close the metadata reader
      *
      */
@@ -161,6 +170,7 @@ class FileMetadataReader: public MetadataReader {
 public:
     FileMetadataReader(const fs::path& path);
     ~FileMetadataReader();
+    bool hasFailed() const override;
 private:
     bool doOpen() override;
     void doClose() override;

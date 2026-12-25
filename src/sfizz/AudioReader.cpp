@@ -27,6 +27,7 @@ public:
     unsigned sampleRate() const override;
     bool getInstrumentInfo(InstrumentInfo& instrument) override;
     bool getWavetableInfo(WavetableInfo& instrument) override;
+    bool hasFailedMetadata() const override { return mdReader_ && mdReader_->hasFailed(); }
 protected:
     ST_AudioFile handle_;
     std::unique_ptr<MetadataReader> mdReader_;
