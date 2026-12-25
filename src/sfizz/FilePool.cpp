@@ -37,6 +37,7 @@
 #include <absl/strings/match.h>
 #include <absl/memory/memory.h>
 #include <algorithm>
+#include <fstream>
 #include <memory>
 #include <thread>
 #include <system_error>
@@ -70,25 +71,29 @@ static std::shared_ptr<ThreadPool> globalThreadPool()
     return threadPool;
 }
 
-void readBaseFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, uint32_t numFrames)
+// Returns the number of frames the file gave
+size_t readBaseFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, uint32_t numFrames)
 {
     output.reset();
     output.resize(numFrames);
 
     const unsigned channels = reader.channels();
+    size_t framesRead { 0 };
 
     if (channels == 1) {
         output.addChannel();
         output.clear();
-        reader.readNextBlock(output.channelWriter(0), numFrames);
+        framesRead = reader.readNextBlock(output.channelWriter(0), numFrames);
     } else if (channels == 2) {
         output.addChannel();
         output.addChannel();
         output.clear();
         sfz::Buffer<float> tempReadBuffer { 2 * numFrames };
-        reader.readNextBlock(tempReadBuffer.data(), numFrames);
+        framesRead = reader.readNextBlock(tempReadBuffer.data(), numFrames);
         sfz::readInterleaved(tempReadBuffer, output.getSpan(0), output.getSpan(1));
     }
+
+    return framesRead;
 }
 
 sfz::FileAudioBuffer readFromFile(sfz::AudioReader& reader, uint32_t numFrames)
@@ -98,7 +103,25 @@ sfz::FileAudioBuffer readFromFile(sfz::AudioReader& reader, uint32_t numFrames)
     return baseBuffer;
 }
 
-void streamFromFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, std::atomic<size_t>* filledFrames = nullptr)
+void preloadFromFile(sfz::AudioReader& reader, sfz::FileData& data, uint32_t numFrames)
+{
+    sfz::FileAudioBuffer preloadedData;
+    data.preloadedFrames = readBaseFile(reader, preloadedData, numFrames);
+    data.preloadedData = std::move(preloadedData);
+    data.wholeFilePreloaded = data.preloadedFrames > 0
+        && data.preloadedFrames == static_cast<uint32_t>(data.information.end + 1);
+}
+
+// Tells whether regions that were set up with this information can play what the reader gives
+bool hasInformation(const sfz::AudioReader& reader, const sfz::FileInformation& information)
+{
+    return static_cast<int>(reader.channels()) == information.numChannels
+        && static_cast<uint32_t>(reader.frames()) == static_cast<uint32_t>(information.end + 1)
+        && static_cast<double>(reader.sampleRate()) == information.sampleRate;
+}
+
+// Returns the number of frames the file gave, fewer than it says it has if it ends early
+size_t streamFromFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, std::atomic<size_t>* filledFrames = nullptr)
 {
     const auto numFrames = static_cast<size_t>(reader.frames());
     const auto numChannels = reader.channels();
@@ -139,6 +162,51 @@ void streamFromFile(sfz::AudioReader& reader, sfz::FileAudioBuffer& output, std:
         if (filledFrames != nullptr)
             filledFrames->fetch_add(outputChunkSize);
     }
+
+    return inputFrameCounter;
+}
+
+// Returns nothing if the file does not open
+absl::optional<size_t> countFramesInFile(const fs::path& path, bool reverse, size_t chunkSize)
+{
+    std::error_code ec;
+    sfz::AudioReaderPtr reader = sfz::createAudioReader(path, reverse, &ec);
+    if (ec)
+        return {};
+
+    const auto numFrames = static_cast<size_t>(reader->frames());
+    sfz::Buffer<float> fileBlock { chunkSize * reader->channels() };
+    size_t frameCounter { 0 };
+    while (frameCounter < numFrames) {
+        const auto thisChunkSize = std::min(chunkSize, numFrames - frameCounter);
+        const auto numFramesRead = static_cast<size_t>(
+            reader->readNextBlock(fileBlock.data(), thisChunkSize));
+        frameCounter += numFramesRead;
+        if (numFramesRead < thisChunkSize)
+            break;
+    }
+
+    return frameCounter;
+}
+
+// Tells a file that ends early every time, which plays as far as it goes, from one that was
+// lost or cut since its size was taken, and from a read that failed only once. Damage that
+// leaves the size as it was looks like a file that has always ended early.
+// A reversed file gives nothing of a chunk that it lacks a part of, so where it ends depends
+// on the size of the chunks it was read in.
+bool endsEarlyEveryTime(const fs::path& path, bool reverse, std::uintmax_t size, size_t framesRead, size_t chunkSize)
+{
+    std::error_code ec;
+    if (fs::file_size(path, ec) != size || ec)
+        return false;
+
+    fs::ifstream stream(path, std::ios::binary);
+    std::vector<char> block(65536);
+    while (stream.read(block.data(), static_cast<std::streamsize>(block.size()))) { }
+    if (!stream.eof() || stream.bad())
+        return false;
+
+    return countFramesInFile(path, reverse, chunkSize) == framesRead;
 }
 
 sfz::FilePool::FilePool()
@@ -170,7 +238,7 @@ bool sfz::FilePool::checkSample(std::string& filename) const noexcept
 {
     fs::path path { nativeFilePath(rootDirectory / filename) };
     std::error_code ec;
-    if (fs::exists(path, ec))
+    if (fs::exists(path, ec) || ec) // An error leaves open whether it does, and reading it will tell
         return true;
 
 #if defined(_WIN32)
@@ -243,14 +311,14 @@ bool sfz::FilePool::checkSampleId(FileId& fileId) const noexcept
     return result;
 }
 
-absl::optional<sfz::FileInformation> getReaderInformation(sfz::AudioReader* reader) noexcept
+absl::optional<sfz::FileInformation> getReaderInformation(sfz::AudioReader* reader, std::error_code& readError) noexcept
 {
     const unsigned channels = reader->channels();
     if (channels != 1 && channels != 2)
         return {};
 
     sfz::FileInformation returnedValue;
-    returnedValue.end = static_cast<uint32_t>(reader->frames()) - 1;
+    returnedValue.end = static_cast<int64_t>(reader->frames()) - 1;
     returnedValue.sampleRate = static_cast<double>(reader->sampleRate());
     returnedValue.numChannels = static_cast<int>(channels);
 
@@ -276,6 +344,11 @@ absl::optional<sfz::FileInformation> getReaderInformation(sfz::AudioReader* read
     if (reader->getWavetableInfo(wt))
         returnedValue.wavetable = wt;
 
+    if (reader->hasFailedMetadata()) {
+        readError = std::make_error_code(std::errc::io_error);
+        return {};
+    }
+
     return returnedValue;
 }
 
@@ -292,22 +365,23 @@ absl::optional<sfz::FileInformation> sfz::FilePool::checkExistingFileInformation
     return {};
 }
 
-absl::optional<sfz::FileInformation> sfz::FilePool::getFileInformation(const FileId& fileId) noexcept
+absl::optional<sfz::FileInformation> sfz::FilePool::getFileInformation(const FileId& fileId, std::error_code& readError) noexcept
 {
+    readError.clear();
     auto existingInformation = checkExistingFileInformation(fileId);
     if (existingInformation)
         return existingInformation;
 
     const fs::path file { nativeFilePath(rootDirectory / fileId.filename()) };
 
-    if (!fs::exists(file))
+    AudioReaderPtr reader = createAudioReader(file, fileId.isReverse(), &readError);
+    if (readError)
         return {};
 
-    AudioReaderPtr reader = createAudioReader(file, fileId.isReverse());
-    return getReaderInformation(reader.get());
+    return getReaderInformation(reader.get(), readError);
 }
 
-bool sfz::FilePool::preloadFile(const FileId& fileId, uint32_t maxOffset) noexcept
+bool sfz::FilePool::preloadFile(const FileId& fileId, const FileInformation& information, uint32_t maxOffset) noexcept
 {
     const auto loadedFile = loadedFiles.find(fileId);
     if (loadedFile != loadedFiles.end()) {
@@ -315,13 +389,11 @@ bool sfz::FilePool::preloadFile(const FileId& fileId, uint32_t maxOffset) noexce
         return true;
     }
 
-    auto fileInformation = getFileInformation(fileId);
-    if (!fileInformation)
-        return false;
-
-    fileInformation->maxOffset = maxOffset;
     const fs::path file { nativeFilePath(rootDirectory / fileId.filename()) };
-    AudioReaderPtr reader = createAudioReader(file, fileId.isReverse());
+    std::error_code readError;
+    AudioReaderPtr reader = createAudioReader(file, fileId.isReverse(), &readError);
+    if (readError || !hasInformation(*reader, information))
+        return false;
 
     const auto frames = static_cast<uint32_t>(reader->frames());
     const auto framesToLoad = [&]() {
@@ -331,20 +403,22 @@ bool sfz::FilePool::preloadFile(const FileId& fileId, uint32_t maxOffset) noexce
             return min(frames, maxOffset + preloadSize);
     }();
 
+    std::error_code sizeError;
+    const auto fileSize = fs::file_size(file, sizeError);
+
     const auto existingFile = preloadedFiles.find(fileId);
     if (existingFile != preloadedFiles.end()) {
+        existingFile->second.fileSize = fileSize;
         if (framesToLoad > existingFile->second.preloadedData.getNumFrames()) {
-            preloadedFiles[fileId].information.maxOffset = maxOffset;
-            preloadedFiles[fileId].preloadedData = readFromFile(*reader, framesToLoad);
+            existingFile->second.information.maxOffset = maxOffset;
+            preloadFromFile(*reader, existingFile->second, framesToLoad);
         }
         existingFile->second.preloadCallCount++;
     } else {
-        fileInformation->sampleRate = static_cast<double>(reader->sampleRate());
-        auto insertedPair = preloadedFiles.insert_or_assign(fileId, {
-            readFromFile(*reader, framesToLoad),
-            *fileInformation
-        });
-
+        auto insertedPair = preloadedFiles.insert_or_assign(fileId, { {}, information });
+        insertedPair.first->second.information.maxOffset = maxOffset;
+        insertedPair.first->second.fileSize = fileSize;
+        preloadFromFile(*reader, insertedPair.first->second, framesToLoad);
         insertedPair.first->second.status = FileData::Status::Preloaded;
         insertedPair.first->second.preloadCallCount++;
     }
@@ -382,10 +456,6 @@ void sfz::FilePool::removeUnusedPreloadedData() noexcept
 
 sfz::FileDataHolder sfz::FilePool::loadFile(const FileId& fileId) noexcept
 {
-    auto fileInformation = getFileInformation(fileId);
-    if (!fileInformation)
-        return {};
-
     const auto existingFile = loadedFiles.find(fileId);
     if (existingFile != loadedFiles.end()) {
         existingFile->second.preloadCallCount++;
@@ -393,13 +463,25 @@ sfz::FileDataHolder sfz::FilePool::loadFile(const FileId& fileId) noexcept
     }
 
     const fs::path file { nativeFilePath(rootDirectory / fileId.filename()) };
-    AudioReaderPtr reader = createAudioReader(file, fileId.isReverse());
+    std::error_code sizeError;
+    const auto fileSize = fs::file_size(file, sizeError);
+
+    std::error_code readError;
+    AudioReaderPtr reader = createAudioReader(file, fileId.isReverse(), &readError);
+    if (readError)
+        return {};
+
+    const auto fileInformation = getReaderInformation(reader.get(), readError);
+    if (!fileInformation)
+        return {};
 
     const auto frames = static_cast<uint32_t>(reader->frames());
-    auto insertedPair = loadedFiles.insert_or_assign(fileId, {
-        readFromFile(*reader, frames),
-        *fileInformation
-    });
+    FileAudioBuffer fileData;
+    const size_t framesRead = readBaseFile(*reader, fileData, frames);
+    if (framesRead != frames && !endsEarlyEveryTime(file, fileId.isReverse(), fileSize, framesRead, frames))
+        return {};
+
+    auto insertedPair = loadedFiles.insert_or_assign(fileId, { std::move(fileData), *fileInformation });
     insertedPair.first->second.status = FileData::Status::Preloaded;
     insertedPair.first->second.preloadCallCount++;
     return { &insertedPair.first->second };
@@ -412,7 +494,11 @@ sfz::FileDataHolder sfz::FilePool::loadFromRam(const FileId& fileId, const std::
         return { &loaded->second };
 
     auto reader = createAudioReaderFromMemory(data.data(), data.size(), fileId.isReverse());
-    auto fileInformation = getReaderInformation(reader.get());
+    std::error_code readError;
+    auto fileInformation = getReaderInformation(reader.get(), readError);
+    if (!fileInformation)
+        return {};
+
     const auto frames = static_cast<uint32_t>(reader->frames());
     auto insertedPair = loadedFiles.insert_or_assign(fileId, {
         readFromFile(*reader, frames),
@@ -433,13 +519,23 @@ sfz::FileDataHolder sfz::FilePool::getFilePromise(const std::shared_ptr<FileId>&
     const auto preloaded = preloadedFiles.find(*fileId);
     if (preloaded == preloadedFiles.end()) {
         DBG("[sfizz] File not found in the preloaded files: " << fileId->filename());
+        ++failedLoads;
         return {};
     }
 
-    if (!loadInRam) {
-        QueuedFileData queuedData { fileId, &preloaded->second };
+    FileData& data = preloaded->second;
+    if (!data.wholeFilePreloaded) {
+        // Once no voice plays what a failed load left, the file can be tried again. The job that
+        // does so frees what is left, so there has to be room for it in the queue.
+        if (data.status == FileData::Status::Incomplete && data.readerCount == 0 && !filesToLoad->was_full()) {
+            data.availableFrames = 0;
+            data.status = FileData::Status::Preloaded;
+        }
+
+        QueuedFileData queuedData { fileId, &data };
         if (!filesToLoad->try_push(queuedData)) {
             DBG("[sfizz] Could not enqueue the file to load for " << fileId << " (queue capacity " << filesToLoad->capacity() << ")");
+            ++failedLoads;
             return {};
         }
 
@@ -448,7 +544,7 @@ sfz::FileDataHolder sfz::FilePool::getFilePromise(const std::shared_ptr<FileId>&
         ASSERT(!ec);
     }
 
-    return { &preloaded->second };
+    return { &data };
 }
 
 void sfz::FilePool::setPreloadSize(uint32_t preloadSize) noexcept
@@ -461,8 +557,10 @@ void sfz::FilePool::setPreloadSize(uint32_t preloadSize) noexcept
     for (auto& preloadedFile : preloadedFiles) {
         const auto maxOffset = preloadedFile.second.information.maxOffset;
         fs::path file { nativeFilePath(rootDirectory / preloadedFile.first.filename()) };
-        AudioReaderPtr reader = createAudioReader(file, preloadedFile.first.isReverse());
-        preloadedFile.second.preloadedData = readFromFile(*reader, preloadSize + maxOffset);
+        std::error_code readError;
+        AudioReaderPtr reader = createAudioReader(file, preloadedFile.first.isReverse(), &readError);
+        if (!readError && hasInformation(*reader, preloadedFile.second.information))
+            preloadFromFile(*reader, preloadedFile.second, preloadSize + maxOffset);
     }
 }
 
@@ -473,15 +571,6 @@ void sfz::FilePool::loadingJob(const QueuedFileData& data) noexcept
     std::shared_ptr<FileId> id = data.id.lock();
     if (!id) {
         // file ID was nulled, it means the region was deleted, ignore
-        return;
-    }
-
-    const fs::path file { nativeFilePath(rootDirectory / id->filename()) };
-    std::error_code readError;
-    AudioReaderPtr reader = createAudioReader(file, id->isReverse(), &readError);
-
-    if (readError) {
-        DBG("[sfizz] reading the file errored for " << *id << " with code " << readError << ": " << readError.message());
         return;
     }
 
@@ -500,17 +589,59 @@ void sfz::FilePool::loadingJob(const QueuedFileData& data) noexcept
         spinCounter += 1;
     }
 
-    // Already loading or loaded
-    if (currentStatus != FileData::Status::Preloaded)
+    {
+        std::lock_guard<std::mutex> guard { loadStatusMutex };
+        currentStatus = data.data->status;
+
+        // Someone else is loading it, and counts the voice this job is for if that fails
+        if (currentStatus == FileData::Status::Streaming) {
+            ++data.data->numWaitingLoads;
+            return;
+        }
+
+        // The voice shares what a failed load left with the voices that still play it
+        if (currentStatus == FileData::Status::Incomplete) {
+            ++failedLoads;
+            return;
+        }
+
+        if (currentStatus != FileData::Status::Preloaded)
+            return;
+
+        data.data->status = FileData::Status::Streaming;
+    }
+
+    const auto endLoad = [this, &data](FileData::Status status, bool failed) {
+        std::lock_guard<std::mutex> guard { loadStatusMutex };
+        data.data->status = status;
+        if (failed)
+            failedLoads += 1 + data.data->numWaitingLoads;
+        data.data->numWaitingLoads = 0;
+    };
+
+    const fs::path file { nativeFilePath(rootDirectory / id->filename()) };
+    std::error_code readError;
+    AudioReaderPtr reader = createAudioReader(file, id->isReverse(), &readError);
+    if (!readError && static_cast<int>(reader->channels()) != data.data->information.numChannels)
+        readError = std::make_error_code(std::errc::io_error); // The regions cannot play this one
+    if (readError) {
+        DBG("[sfizz] reading the file errored for " << *id << " with code " << readError << ": " << readError.message());
+        // What an earlier load left goes here, as the garbage collection passes over preloaded files
+        data.data->fileData.reset();
+        endLoad(FileData::Status::Preloaded, true);
         return;
+    }
 
-    // Someone else got the token
-    if (!data.data->status.compare_exchange_strong(currentStatus, FileData::Status::Streaming))
-        return;
-
-    streamFromFile(*reader, data.data->fileData, &data.data->availableFrames);
-
-    data.data->status = FileData::Status::Done;
+    // A file that was cut or replaced since the preload can be sound and still end before the
+    // regions do
+    const bool isShorter = reader->frames() < static_cast<uint32_t>(data.data->information.end + 1);
+    const size_t framesRead = streamFromFile(*reader, data.data->fileData, &data.data->availableFrames);
+    const bool isRead = framesRead == static_cast<size_t>(reader->frames())
+        || endsEarlyEveryTime(file, id->isReverse(), data.data->fileSize, framesRead, config::fileChunkSize);
+    if (isRead && !isShorter)
+        endLoad(FileData::Status::Done, false);
+    else
+        endLoad(FileData::Status::Incomplete, true);
 
     std::lock_guard<SpinMutex> guard { garbageAndLastUsedMutex };
     if (absl::c_find(lastUsedFiles, *id) == lastUsedFiles.end())
@@ -646,11 +777,10 @@ void sfz::FilePool::setRamLoading(bool loadInRam) noexcept
     if (loadInRam) {
         for (auto& preloadedFile : preloadedFiles) {
             fs::path file { nativeFilePath(rootDirectory / preloadedFile.first.filename()) };
-            AudioReaderPtr reader = createAudioReader(file, preloadedFile.first.isReverse());
-            preloadedFile.second.preloadedData = readFromFile(
-                *reader,
-                preloadedFile.second.information.end
-            );
+            std::error_code readError;
+            AudioReaderPtr reader = createAudioReader(file, preloadedFile.first.isReverse(), &readError);
+            if (!readError && hasInformation(*reader, preloadedFile.second.information))
+                preloadFromFile(*reader, preloadedFile.second, static_cast<uint32_t>(reader->frames()));
         }
     } else {
         setPreloadSize(preloadSize);
@@ -679,7 +809,7 @@ void sfz::FilePool::triggerGarbageCollection() noexcept
         if (data.status == FileData::Status::Preloaded)
             return true;
 
-        if (data.status != FileData::Status::Done)
+        if (data.status != FileData::Status::Done && data.status != FileData::Status::Incomplete)
             return false;
 
         if (data.readerCount != 0)

@@ -901,6 +901,26 @@ public:
     void setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept;
 
     /**
+     * @brief Return the number of times a sample file could not be read when a voice needed
+     * the rest of it. Such a voice is cut short. A voice for a file that could not be read
+     * to preload it does not play, and counts too. The number only goes up.
+     *
+     * In freewheeling mode a rendered block accounts for every file its voices needed, so
+     * comparing the number before and after a render tells whether the voices that started in
+     * it are complete. A voice that was already playing may have been counted before, so stop
+     * all sound first. A region whose file was not there when the instrument was loaded is left
+     * out of the instrument and never counts. The comparison does not hold for a render in which
+     * the function given to setFreeWheelingInterrupt() ended a wait: files may be missing from
+     * it that are not counted.
+     *
+     * @since 1.2.4
+     *
+     * @par Thread-safety constraints
+     * - the function can be invoked from any thread
+     */
+    unsigned getNumFailedSampleLoads() const noexcept;
+
+    /**
      * @brief Check if the SFZ should be reloaded.
      *
      * Depending on the platform this can create file descriptors.

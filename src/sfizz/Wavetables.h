@@ -253,12 +253,12 @@ struct WavetablePool {
     WavetablePool();
 
     /**
-     * @brief Get a file wave. Return a silent table if the wave does not exist yet.
+     * @brief Get a file wave.
      * Use createFileWave to preload file waves before calling this function.
      * This function is real-time safe.
      *
      * @param filename the name of the file wave
-     * @return the wavetable, or a silent table
+     * @return the wavetable, or null if createFileWave did not create it
      */
     const WavetableMulti* getFileWave(const std::string& filename);
     /**

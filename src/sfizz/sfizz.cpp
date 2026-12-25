@@ -332,6 +332,11 @@ void sfz::Sfizz::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* d
     synth->synth.setFreeWheelingInterrupt(interrupt, data);
 }
 
+unsigned sfz::Sfizz::getNumFailedSampleLoads() const noexcept
+{
+    return synth->synth.getNumFailedSampleLoads();
+}
+
 bool sfz::Sfizz::shouldReloadFile()
 {
     return synth->synth.shouldReloadFile();

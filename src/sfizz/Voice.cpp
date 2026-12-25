@@ -445,9 +445,14 @@ bool Voice::startVoice(Layer* layer, int delay, const TriggerEvent& event) noexc
     if (region.isOscillator()) {
         WavetablePool& wavePool = resources.getWavePool();
         const WavetableMulti* wave = nullptr;
-        if (!region.isGenerator())
+        if (!region.isGenerator()) {
             wave = wavePool.getFileWave(region.sampleId->filename());
-        else {
+            if (!wave) {
+                resources.getFilePool().countFailedLoad();
+                impl.switchState(State::cleanMeUp);
+                return false;
+            }
+        } else {
             switch (hash(region.sampleId->filename())) {
             default:
             case hash("*silence"):

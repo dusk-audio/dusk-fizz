@@ -43,6 +43,9 @@
 #include <atomic_queue/atomic_queue.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <system_error>
 #include <thread>
 #include <future>
 #include <memory>
@@ -68,7 +71,8 @@ struct FileInformation {
 // Strict C++11 disallows member initialization if aggregate initialization is to be used...
 struct FileData
 {
-    enum class Status { Invalid, Preloaded, Streaming, Done };
+    // Incomplete is a load that is over and could not get the whole file
+    enum class Status { Invalid, Preloaded, Streaming, Done, Incomplete };
     FileData() = default;
     FileData(FileAudioBuffer preloaded, FileInformation info)
     : preloadedData(std::move(preloaded)), information(std::move(info))
@@ -77,7 +81,7 @@ struct FileData
     }
     AudioSpan<const float> getData()
     {
-        if (availableFrames > preloadedData.getNumFrames())
+        if (availableFrames > preloadedFrames)
             return AudioSpan<const float>(fileData).first(availableFrames);
         else
             return AudioSpan<const float>(preloadedData);
@@ -90,6 +94,9 @@ struct FileData
         ASSERT(other.readerCount == 0); // Probably should not be moving this...
         information = std::move(other.information);
         preloadedData = std::move(other.preloadedData);
+        preloadedFrames = other.preloadedFrames;
+        wholeFilePreloaded = other.wholeFilePreloaded;
+        fileSize = other.fileSize;
         fileData = std::move(other.fileData);
         preloadCallCount = other.preloadCallCount;
         availableFrames = other.availableFrames.load();
@@ -101,6 +108,9 @@ struct FileData
         ASSERT(other.readerCount == 0); // Probably should not be moving this...
         information = std::move(other.information);
         preloadedData = std::move(other.preloadedData);
+        preloadedFrames = other.preloadedFrames;
+        wholeFilePreloaded = other.wholeFilePreloaded;
+        fileSize = other.fileSize;
         fileData = std::move(other.fileData);
         preloadCallCount = other.preloadCallCount;
         availableFrames = other.availableFrames.load();
@@ -110,12 +120,16 @@ struct FileData
     }
 
     FileAudioBuffer preloadedData;
+    size_t preloadedFrames { 0 }; // that the file gave, the rest of the preloaded data is silent
+    bool wholeFilePreloaded { false };
+    std::uintmax_t fileSize { 0 }; // on disk when the information was read
     FileInformation information;
     FileAudioBuffer fileData {};
     int preloadCallCount { 0 };
     std::atomic<Status> status { Status::Invalid };
     std::atomic<size_t> availableFrames { 0 };
     std::atomic<int> readerCount { 0 };
+    unsigned numWaitingLoads { 0 }; // for other voices while it is Streaming, see loadStatusMutex
     std::chrono::time_point<std::chrono::high_resolution_clock> lastViewerLeftAt;
 
     LEAK_DETECTOR(FileData);
@@ -212,30 +226,32 @@ public:
     size_t getNumPreloadedSamples() const noexcept { return preloadedFiles.size() + loadedFiles.size(); }
 
     /**
-     * @brief Get metadata information about a file.
+     * @brief Get metadata information about a file that checkSampleId found.
      *
      * @param fileId
-     * @return absl::optional<FileInformation>
+     * @param readError set if the file could not be read
+     * @return absl::optional<FileInformation>, empty without an error if the format is not supported
      */
-    absl::optional<FileInformation> getFileInformation(const FileId& fileId) noexcept;
+    absl::optional<FileInformation> getFileInformation(const FileId& fileId, std::error_code& readError) noexcept;
 
     /**
      * @brief Preload a file with the proper offset bounds
      *
      * @param fileId
+     * @param information what the regions of the file were set up with
      * @param maxOffset the maximum offset to consider for preloading. The total preloaded
      *                  size will be preloadSize + offset
      * @return true if the preloading went fine
      * @return false if something went wrong ()
      */
-    bool preloadFile(const FileId& fileId, uint32_t maxOffset) noexcept;
+    bool preloadFile(const FileId& fileId, const FileInformation& information, uint32_t maxOffset) noexcept;
 
     /**
      * @brief Load a file and return its information. The file pool will store this
      * data for future requests so use this function responsibly.
      *
      * @param fileId
-     * @return A handle on the file data
+     * @return A handle on the file data, empty if the file could not be read
      */
     FileDataHolder loadFile(const FileId& fileId) noexcept;
 
@@ -344,6 +360,17 @@ public:
      * risk building up.
      */
     void triggerGarbageCollection() noexcept;
+    /**
+     * @brief Get the number of times a file could not be read when a voice needed the
+     * rest of it, or a voice was given what such a read had left. Such a voice is cut
+     * short. A voice for a file that could not be read to preload it does not play, and
+     * counts too. Only goes up.
+     */
+    unsigned getNumFailedLoads() const noexcept { return failedLoads; }
+    /**
+     * @brief Count a voice that needs a file which the pool could not give to someone else.
+     */
+    void countFailedLoad() noexcept { ++failedLoads; }
 private:
 
     absl::optional<sfz::FileInformation> checkExistingFileInformation(const FileId& fileId) noexcept;
@@ -383,6 +410,10 @@ private:
     void loadingJob(const QueuedFileData& data) noexcept;
     std::mutex loadingJobsMutex;
     std::vector<std::future<void>> loadingJobs;
+    std::atomic<unsigned> failedLoads { 0 };
+    // Makes one step of ending a load and counting the voices that waited for it. Only the
+    // loading jobs take it, never the audio thread.
+    std::mutex loadStatusMutex;
     std::thread dispatchThread { &FilePool::dispatchingJob, this };
     std::thread garbageThread { &FilePool::garbageJob, this };
 
