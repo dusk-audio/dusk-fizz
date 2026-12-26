@@ -40,6 +40,7 @@
 #include <chrono>
 #include <iostream>
 #include <random>
+#include <set>
 #include <utility>
 
 namespace sfz {
@@ -308,6 +309,8 @@ void Synth::Impl::clear()
     groupOpcodes_.clear();
     unknownOpcodes_.clear();
     modificationTime_ = absl::nullopt;
+    missingFiles_.clear();
+    countMissingFiles_ = true;
     playheadMoved_ = false;
 
     initEffectBuses();
@@ -717,21 +720,11 @@ void Synth::Impl::finalizeSfzLoad()
     // a string representation used for OSC purposes
     rootPath_ = rootDirectory.u8string();
 
-    size_t currentRegionIndex = 0;
-    size_t currentRegionCount = layers_.size();
-
     struct FileToLoad {
-        absl::optional<FileInformation> information; // none if the file could not be read
+        absl::optional<FileInformation> information; // none if the file could not be loaded
         int64_t maxOffset { 0 };
     };
     absl::flat_hash_map<sfz::FileId, FileToLoad> filesToLoad;
-
-    auto removeCurrentRegion = [this, &currentRegionIndex, &currentRegionCount]() {
-        const Region& region = layers_[currentRegionIndex]->getRegion();
-        DBG("Removing the region with sample " << *region.sampleId);
-        layers_.erase(layers_.begin() + currentRegionIndex);
-        --currentRegionCount;
-    };
 
     size_t maxFilters { 0 };
     size_t maxEQs { 0 };
@@ -745,33 +738,22 @@ void Synth::Impl::finalizeSfzLoad()
 
     FlexEGs::clearUnusedCurves();
 
-    while (currentRegionIndex < currentRegionCount) {
-        Layer& layer = *layers_[currentRegionIndex];
+    for (const LayerPtr& layerPtr : layers_) {
+        Layer& layer = *layerPtr;
         Region& region = layer.getRegion();
 
         absl::optional<FileInformation> fileInformation;
 
-        if (!region.isGenerator()) {
+        if (region.usesFile()) {
             // All regions of a file have to agree on what is in it, and on whether it can be read
             auto known = filesToLoad.find(*region.sampleId);
-            if (known == filesToLoad.end()) {
-                if (!filePool.checkSampleId(*region.sampleId)) {
-                    removeCurrentRegion();
-                    continue;
-                }
+            if (known == filesToLoad.end() && filePool.checkSampleId(*region.sampleId))
                 known = filesToLoad.find(*region.sampleId); // The check may have corrected the name
-            }
 
-            if (known != filesToLoad.end()) {
+            if (known != filesToLoad.end())
                 fileInformation = known->second.information;
-            } else {
-                std::error_code readError;
-                fileInformation = filePool.getFileInformation(*region.sampleId, readError);
-                if (!fileInformation && !readError) {
-                    removeCurrentRegion();
-                    continue;
-                }
-            }
+            else
+                fileInformation = filePool.getFileInformation(*region.sampleId);
 
             FileDataHolder sample;
             if (fileInformation && fileInformation->end < config::wavetableMaxFrames) {
@@ -799,8 +781,8 @@ void Synth::Impl::finalizeSfzLoad()
         }
 
         if (!region.isGenerator() && !fileInformation) {
-            // The region stays without its file, so that the voices which need it are counted
-            filesToLoad[*region.sampleId].information.reset();
+            if (region.usesFile())
+                filesToLoad[*region.sampleId].information.reset();
         }
         else if (!region.isOscillator()) {
             region.sampleEnd = min(region.sampleEnd, fileInformation->end);
@@ -914,8 +896,6 @@ void Synth::Impl::finalizeSfzLoad()
         havePitchLFO = havePitchLFO || region.pitchLFO != absl::nullopt;
         haveFilterLFO = haveFilterLFO || region.filterLFO != absl::nullopt;
         numOutputs_ = max(region.output + 1, numOutputs_);
-
-        ++currentRegionIndex;
     }
 
     // Reset the preload call count to check for unused preloaded samples
@@ -923,21 +903,31 @@ void Synth::Impl::finalizeSfzLoad()
     if (reloading)
         filePool.resetPreloadCallCounts();
 
-    for (const auto& toLoad: filesToLoad) {
-        if (toLoad.second.information)
-            filePool.preloadFile(toLoad.first, *toLoad.second.information, toLoad.second.maxOffset);
+    for (auto& toLoad: filesToLoad) {
+        auto& information = toLoad.second.information;
+        if (information && !filePool.preloadFile(toLoad.first, *information, toLoad.second.maxOffset))
+            information.reset();
     }
 
     // Remove preloaded data with no linked regions
     if (reloading)
         filePool.removeUnusedPreloadedData();
 
-    // Remove bad regions with unknown files
-    if (currentRegionCount < layers_.size()) {
-        DBG("Removing " << (layers_.size() - currentRegionCount)
-            << " out of " << layers_.size() << " regions");
+    // A region without its sample stays, so that the voices which need it are counted
+    std::set<std::string> missingFiles;
+    for (const auto& file : parser_.getMissingIncludes())
+        missingFiles.insert(file.string());
+    for (const LayerPtr& layerPtr : layers_) {
+        Region& region = layerPtr->getRegion();
+        if (region.isGenerator())
+            continue;
+
+        const auto toLoad = filesToLoad.find(*region.sampleId);
+        region.hasSample = region.usesFile() && (toLoad == filesToLoad.end() || toLoad->second.information);
+        if (region.needsMissingFile())
+            missingFiles.insert(region.sampleId->filename());
     }
-    layers_.resize(currentRegionCount);
+    missingFiles_.assign(missingFiles.begin(), missingFiles.end());
 
     // collect all CCs used in regions, with matrix not yet connected
     BitArray<config::numCCs> usedCCs;
@@ -1295,6 +1285,10 @@ void Synth::hdNoteOn(int delay, int noteNumber, float normalizedVelocity) noexce
     Impl& impl = *impl_;
     ScopedTiming logger { impl.dispatchDuration_, ScopedTiming::Operation::addToDuration };
 
+    // Nobody can tell which regions the note has lost with an included file
+    if (impl.countMissingFiles_ && !impl.parser_.getMissingIncludes().empty())
+        impl.resources_.getFilePool().countFailedLoad();
+
     if (impl.lastKeyswitchLists_[noteNumber].empty())
         impl.resources_.getMidiState().noteOnEvent(delay, noteNumber, normalizedVelocity);
 
@@ -1335,6 +1329,12 @@ void Synth::Impl::startVoice(Layer* layer, int delay, const TriggerEvent& trigge
 {
     const Region& region = layer->getRegion();
 
+    if (!region.hasSample) {
+        if (countMissingFiles_ && region.needsMissingFile())
+            resources_.getFilePool().countFailedLoad();
+        return;
+    }
+
     voiceManager_.checkPolyphony(&region, delay, triggerEvent);
     Voice* selectedVoice = voiceManager_.findFreeVoice();
     if (selectedVoice == nullptr)
@@ -1349,6 +1349,9 @@ void Synth::Impl::startVoice(Layer* layer, int delay, const TriggerEvent& trigge
 
 void Synth::Impl::checkOffGroups(const Region* region, int delay, int number, bool chokedByCC)
 {
+    if (!region->hasSample)
+        return;
+
     for (auto& voice : voiceManager_) {
         if (voice.checkOffGroup(region, delay, number)) {
             const TriggerEvent& event = voice.getTriggerEvent();
@@ -2166,6 +2169,25 @@ void Synth::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) 
     Impl& impl = *impl_;
     impl.freeWheelingInterrupt_ = interrupt;
     impl.freeWheelingInterruptData_ = data;
+}
+
+int Synth::getNumPlayableRegions() const noexcept
+{
+    Impl& impl = *impl_;
+    return static_cast<int>(absl::c_count_if(impl.layers_,
+        [](const Impl::LayerPtr& layer) { return layer->getRegion().hasSample; }));
+}
+
+const std::vector<std::string>& Synth::getMissingFiles() const noexcept
+{
+    Impl& impl = *impl_;
+    return impl.missingFiles_;
+}
+
+void Synth::ignoreMissingFiles() noexcept
+{
+    Impl& impl = *impl_;
+    impl.countMissingFiles_ = false;
 }
 
 unsigned Synth::getNumFailedSampleLoads() const noexcept

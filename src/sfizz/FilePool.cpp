@@ -311,7 +311,7 @@ bool sfz::FilePool::checkSampleId(FileId& fileId) const noexcept
     return result;
 }
 
-absl::optional<sfz::FileInformation> getReaderInformation(sfz::AudioReader* reader, std::error_code& readError) noexcept
+absl::optional<sfz::FileInformation> getReaderInformation(sfz::AudioReader* reader) noexcept
 {
     const unsigned channels = reader->channels();
     if (channels != 1 && channels != 2)
@@ -344,10 +344,8 @@ absl::optional<sfz::FileInformation> getReaderInformation(sfz::AudioReader* read
     if (reader->getWavetableInfo(wt))
         returnedValue.wavetable = wt;
 
-    if (reader->hasFailedMetadata()) {
-        readError = std::make_error_code(std::errc::io_error);
+    if (reader->hasFailedMetadata())
         return {};
-    }
 
     return returnedValue;
 }
@@ -365,20 +363,20 @@ absl::optional<sfz::FileInformation> sfz::FilePool::checkExistingFileInformation
     return {};
 }
 
-absl::optional<sfz::FileInformation> sfz::FilePool::getFileInformation(const FileId& fileId, std::error_code& readError) noexcept
+absl::optional<sfz::FileInformation> sfz::FilePool::getFileInformation(const FileId& fileId) noexcept
 {
-    readError.clear();
     auto existingInformation = checkExistingFileInformation(fileId);
     if (existingInformation)
         return existingInformation;
 
     const fs::path file { nativeFilePath(rootDirectory / fileId.filename()) };
 
+    std::error_code readError;
     AudioReaderPtr reader = createAudioReader(file, fileId.isReverse(), &readError);
     if (readError)
         return {};
 
-    return getReaderInformation(reader.get(), readError);
+    return getReaderInformation(reader.get());
 }
 
 bool sfz::FilePool::preloadFile(const FileId& fileId, const FileInformation& information, uint32_t maxOffset) noexcept
@@ -471,7 +469,7 @@ sfz::FileDataHolder sfz::FilePool::loadFile(const FileId& fileId) noexcept
     if (readError)
         return {};
 
-    const auto fileInformation = getReaderInformation(reader.get(), readError);
+    const auto fileInformation = getReaderInformation(reader.get());
     if (!fileInformation)
         return {};
 
@@ -494,8 +492,7 @@ sfz::FileDataHolder sfz::FilePool::loadFromRam(const FileId& fileId, const std::
         return { &loaded->second };
 
     auto reader = createAudioReaderFromMemory(data.data(), data.size(), fileId.isReverse());
-    std::error_code readError;
-    auto fileInformation = getReaderInformation(reader.get(), readError);
+    auto fileInformation = getReaderInformation(reader.get());
     if (!fileInformation)
         return {};
 

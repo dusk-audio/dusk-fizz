@@ -238,12 +238,57 @@ SFIZZ_EXPORTED_API float sfizz_get_tuning_frequency(sfizz_synth_t* synth);
 SFIZZ_EXPORTED_API void sfizz_load_stretch_tuning_by_ratio(sfizz_synth_t* synth, float ratio);
 
 /**
- * @brief Return the number of regions in the currently loaded SFZ file.
+ * @brief Return the number of regions in the currently loaded SFZ file, with those whose
+ * sample is missing.
  * @since 0.2.0
  *
  * @param synth  The synth.
  */
 SFIZZ_EXPORTED_API int sfizz_get_num_regions(sfizz_synth_t* synth);
+
+/**
+ * @brief Return the number of regions in the currently loaded SFZ file which have a sample to play.
+ * @since 1.2.4
+ *
+ * @param synth  The synth.
+ */
+SFIZZ_EXPORTED_API int sfizz_get_num_playable_regions(sfizz_synth_t* synth);
+
+/**
+ * @brief Return the number of files which the currently loaded SFZ file needs and which could not
+ * be loaded with it.
+ *
+ * They are samples and included files that are not there, cannot be read, or have a format that is
+ * not supported. What such a file holds does not play, see sfizz_get_num_failed_sample_loads().
+ * @since 1.2.4
+ *
+ * @param synth  The synth.
+ */
+SFIZZ_EXPORTED_API unsigned int sfizz_get_num_missing_files(sfizz_synth_t* synth);
+
+/**
+ * @brief Return the name of a missing file, as the SFZ file gives it, its default path included.
+ * The names are sorted.
+ * @since 1.2.4
+ *
+ * @param synth  The synth.
+ * @param index  The index of the file.
+ *
+ * @returns the name or @null if the index is out of bounds. It is valid until the next load.
+ */
+SFIZZ_EXPORTED_API const char* sfizz_get_missing_file_name(sfizz_synth_t* synth, int index);
+
+/**
+ * @brief Leave the files which are missing now out of sfizz_get_num_failed_sample_loads(), until
+ * the next load. A file that cannot be read later still counts.
+ * @since 1.2.4
+ *
+ * @param synth  The synth.
+ *
+ * @par Thread-safety constraints
+ * - @b OFF: the function cannot be invoked while a thread is calling @b RT functions
+ */
+SFIZZ_EXPORTED_API void sfizz_ignore_missing_files(sfizz_synth_t* synth);
 
 /**
  * @brief Return the number of groups in the currently loaded SFZ file.
@@ -974,13 +1019,14 @@ SFIZZ_EXPORTED_API void sfizz_set_freewheeling_interrupt(sfizz_synth_t* synth, s
 /**
  * @brief Return the number of times a sample file could not be read when a voice needed the rest of it.
  *
- * Such a voice is cut short. A voice for a file that could not be read to preload it does not play, and
- * counts too. The number only goes up. In freewheeling mode a rendered block accounts for every file
- * its voices needed, so comparing the number before and after a render tells whether the voices that
- * started in it are complete. A voice that was already playing may have been counted before, so stop
- * all sound first. A region whose file was not there when the instrument was loaded is left out of the
- * instrument and never counts. The comparison does not hold for a render in which the function given
- * to sfizz_set_freewheeling_interrupt() ended a wait: files may be missing from it that are not counted.
+ * Such a voice is cut short. A voice for a sample among the missing files does not play, and counts too.
+ * As long as an included file is missing, every note counts: nobody can tell which regions it has lost.
+ * See sfizz_ignore_missing_files() to count neither.
+ * The number only goes up. In freewheeling mode a rendered block accounts for every file its voices
+ * needed, so comparing the number before and after a render tells whether the voices that started in it
+ * are complete. A voice that was already playing may have been counted before, so stop all sound first.
+ * The comparison does not hold for a render in which the function given to
+ * sfizz_set_freewheeling_interrupt() ended a wait: files may be missing from it that are not counted.
  * @since 1.2.4
  *
  * @param synth      The synth.

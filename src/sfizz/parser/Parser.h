@@ -46,6 +46,7 @@ public:
     typedef absl::flat_hash_map<std::string, std::string> DefinitionSet;
 
     const IncludeFileSet& getIncludedFiles() const noexcept { return _pathsIncluded; }
+    const std::vector<fs::path>& getMissingIncludes() const noexcept { return _missingIncludes; }
     const DefinitionSet& getDefines() const noexcept { return _currentDefinitions; }
 
     size_t getErrorCount() const noexcept { return _errorCount; }
@@ -104,6 +105,7 @@ private:
     size_t _maxIncludeDepth = 32;
     bool _recursiveIncludeGuardEnabled = false;
     IncludeFileSet _pathsIncluded;
+    std::vector<fs::path> _missingIncludes;
     DefinitionSet _currentDefinitions;
 
     // parsing state

@@ -618,13 +618,9 @@ TEST_CASE("[Synth] Region by identifier")
         <region>sample=*sine
     )");
 
-    REQUIRE(synth.getNumRegions() == 4);
-    REQUIRE(synth.getRegionView(0) == synth.getRegionById(NumericId<sfz::Region>{0}));
-    REQUIRE(synth.getRegionView(1) == synth.getRegionById(NumericId<sfz::Region>{1}));
-    REQUIRE(nullptr == synth.getRegionById(NumericId<sfz::Region>{2}));
-    REQUIRE(synth.getRegionView(2) == synth.getRegionById(NumericId<sfz::Region>{3}));
-    REQUIRE(nullptr == synth.getRegionById(NumericId<sfz::Region>{4}));
-    REQUIRE(synth.getRegionView(3) == synth.getRegionById(NumericId<sfz::Region>{5}));
+    REQUIRE(synth.getNumRegions() == 6);
+    for (int i = 0; i < 6; ++i)
+        REQUIRE(synth.getRegionView(i) == synth.getRegionById(NumericId<sfz::Region>{i}));
     REQUIRE(nullptr == synth.getRegionById(NumericId<sfz::Region>{6}));
     REQUIRE(nullptr == synth.getRegionById(NumericId<sfz::Region>{}));
 }
@@ -2582,14 +2578,162 @@ TEST_CASE("[Synth] A sample without any sound in it loads and plays nothing")
     }
 }
 
-TEST_CASE("[Synth] An embedded sample with more than two channels is left out")
+TEST_CASE("[Synth] A sample that is not there when the instrument loads is counted for each voice that needs it")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/missing.sfz", R"(
+        <region> key=60 sample=*sine
+        <region> key=60 sample=samples/b.wav
+        <region> key=61 sample=samples/b.wav direction=reverse
+        <region> key=61 sample=a.wav oscillator=on
+        <region> key=62 sample=c.wav end=-1
+        <region> key=63 seq_length=2 seq_position=2 sample=a.wav
+        <region> key=64
+        <region> key=65 sample=kick.wav
+    )");
+    REQUIRE( synth.getNumRegions() == 8 );
+    REQUIRE( synth.getNumPlayableRegions() == 2 );
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "a.wav", "samples/b.wav" } );
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+
+    const auto failuresOf = [&](int key) {
+        const auto before = synth.getNumFailedSampleLoads();
+        synth.noteOn(0, key, 100);
+        return synth.getNumFailedSampleLoads() - before;
+    };
+    CHECK( failuresOf(60) == 1 );
+    CHECK( failuresOf(61) == 2 );
+    CHECK( failuresOf(62) == 0 ); // Such a region never plays
+    CHECK( failuresOf(63) == 0 );
+    CHECK( failuresOf(63) == 1 );
+    CHECK( failuresOf(64) == 0 ); // This one has nothing to play
+    CHECK( failuresOf(65) == 0 );
+    CHECK( playingSamples(synth) == std::vector<std::string> { "*sine", "kick.wav" } );
+}
+
+TEST_CASE("[Synth] A region without its sample leaves the other voices alone")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/missing_choke.sfz", R"(
+        <region> key=60 group=1 off_by=2 sample=*sine
+        <region> key=61 group=2 sample=missing.wav
+        <region> key=62 group=3 polyphony=1 sample=*saw
+        <region> key=62 group=3 polyphony=1 sample=missing.wav
+    )");
+    synth.noteOn(0, 60, 100);
+    synth.noteOn(0, 61, 100);
+    synth.noteOn(0, 62, 100);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine", "*saw" } );
+}
+
+TEST_CASE("[Synth] A region without its sample follows its keyswitches")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/missing_keyswitches.sfz", R"(
+        <global> sw_lokey=24 sw_hikey=25 sw_default=24 key=60
+        <region> sw_last=24 sample=*sine
+        <region> sw_last=25 sample=last.wav
+        <region> sw_down=26 sample=down.wav
+        <region> sw_up=27 sample=up.wav
+        <region> sw_previous=60 sample=previous.wav
+    )");
+    const auto failures = [&] {
+        const auto before = synth.getNumFailedSampleLoads();
+        synth.noteOn(0, 60, 100);
+        return synth.getNumFailedSampleLoads() - before;
+    };
+    CHECK( failures() == 1 );
+    synth.noteOn(0, 27, 100);
+    CHECK( failures() == 0 );
+    CHECK( failures() == 1 );
+    synth.noteOn(0, 26, 100);
+    CHECK( failures() == 1 );
+    synth.noteOn(0, 25, 100);
+    CHECK( failures() == 2 );
+}
+
+TEST_CASE("[Synth] Reloading an instrument finds a sample that is back, and misses one that is gone")
+{
+    LosableSample sample;
+    sfz::Synth synth;
+    fs::remove(sample.path());
+    sample.load(synth, "loop_mode=one_shot");
+    REQUIRE( synth.getNumPlayableRegions() == 0 );
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "kick.flac" } );
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+    REQUIRE( synth.getNumActiveVoices() == 0 );
+
+    sample.putBack();
+    sample.prepare(synth);
+    REQUIRE( synth.getNumPlayableRegions() == 1 );
+    REQUIRE( synth.getMissingFiles().empty() );
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+    REQUIRE( synth.getNumActiveVoices() == 1 );
+
+    fs::remove(sample.path());
+    sample.load(synth, "loop_mode=one_shot");
+    REQUIRE( synth.getNumPlayableRegions() == 0 );
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "kick.flac" } );
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+}
+
+TEST_CASE("[Synth] Every note counts while an included file is missing")
+{
+    sfz::Synth synth;
+    const auto path = fs::current_path() / "tests/TestFiles/missing_include.sfz";
+    synth.loadSfzString(path, "#include \"keys/upper.sfz\"\n<region> key=60 sample=*sine");
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "keys/upper.sfz" } );
+    synth.noteOn(0, 60, 100);
+    synth.noteOff(0, 60, 100);
+    synth.noteOn(0, 72, 100);
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+
+    synth.loadSfzString(path, "<region> key=60 sample=*sine");
+    REQUIRE( synth.getMissingFiles().empty() );
+    synth.noteOn(0, 60, 100);
+    REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+}
+
+TEST_CASE("[Synth] Missing files can be left out of the count until the next load")
+{
+    LosableSample sample;
+    sfz::Synth synth;
+    const auto load = [&] {
+        synth.enableFreeWheeling();
+        synth.setSamplesPerBlock(LosableSample::blockSize);
+        synth.setPreloadSize(256);
+        synth.loadSfzString(sample.path().parent_path() / "losable.sfz",
+            "#include \"gone.sfz\"\n"
+            "<region> key=60 loop_mode=one_shot sample=kick.flac\n"
+            "<region> key=61 sample=gone.wav");
+        REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "gone.sfz", "gone.wav" } );
+    };
+    load();
+    synth.ignoreMissingFiles();
+    synth.noteOn(0, 61, 127);
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+    fs::remove(sample.path());
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+
+    sample.putBack();
+    load();
+    synth.noteOn(0, 61, 127);
+    REQUIRE( synth.getNumFailedSampleLoads() == 3 );
+}
+
+TEST_CASE("[Synth] An embedded sample with more than two channels is missing")
 {
     sfz::Synth synth;
     synth.loadSfzString(fs::current_path() / "tests/TestFiles/embedded.sfz",
         "<sample> name=three.wav "
         "base64data=UklGRioAAABXQVZFZm10IBAAAAABAAMARKwAAJgJBAAGABAAZGF0YQYAAAAJAAkACQA=\n"
         "<region> sample=three.wav <region> sample=*sine");
-    REQUIRE( synth.getNumRegions() == 1 );
+    REQUIRE( synth.getNumPlayableRegions() == 1 );
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "three.wav" } );
 }
 
 TEST_CASE("[Files] A file that cannot be read is not loaded")
@@ -2868,9 +3012,11 @@ TEST_CASE("[Synth] A sample file that cannot be read for its information is coun
 
 // The libsndfile reader opens the file fewer times than these wait for
 #if !defined(SFIZZ_USE_SNDFILE)
-TEST_CASE("[Synth] A short sample file that goes away while it is loaded is counted")
+TEST_CASE("[Synth] A sample file that goes away while it is loaded is missing")
 {
-    LosableSample sample { "root_key_38.flac" };
+    // The whole of the short one is read before anything is preloaded
+    const std::string name = GENERATE("root_key_38.flac", "kick.flac");
+    LosableSample sample { name };
     const std::string bytes = withoutFlacMetadata(readBytes(sample.path()));
     sfz::Synth synth;
     std::future<void> load;
@@ -2881,7 +3027,7 @@ TEST_CASE("[Synth] A short sample file that goes away while it is loaded is coun
     wavAttempt.end();
     flacAttempt.waitForReader();
     SamplePipe metadata { sample.path() };
-    flacAttempt.write(bytes);
+    flacAttempt.write(bytes.substr(0, 8192)); // the reader takes no more yet, and a pipe may hold no more
     metadata.waitForReader();
     flacAttempt.end();
     fs::remove(sample.path());
@@ -2889,6 +3035,8 @@ TEST_CASE("[Synth] A short sample file that goes away while it is loaded is coun
     load.get();
 
     REQUIRE( synth.getNumRegions() == 1 );
+    REQUIRE( synth.getNumPlayableRegions() == 0 );
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { name } );
     LosableSample::playBlock(synth);
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
 }

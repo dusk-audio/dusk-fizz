@@ -332,6 +332,21 @@ void sfz::Sfizz::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* d
     synth->synth.setFreeWheelingInterrupt(interrupt, data);
 }
 
+int sfz::Sfizz::getNumPlayableRegions() const noexcept
+{
+    return synth->synth.getNumPlayableRegions();
+}
+
+const std::vector<std::string>& sfz::Sfizz::getMissingFiles() const noexcept
+{
+    return synth->synth.getMissingFiles();
+}
+
+void sfz::Sfizz::ignoreMissingFiles() noexcept
+{
+    synth->synth.ignoreMissingFiles();
+}
+
 unsigned sfz::Sfizz::getNumFailedSampleLoads() const noexcept
 {
     return synth->synth.getNumFailedSampleLoads();

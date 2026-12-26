@@ -23,6 +23,7 @@ Parser::~Parser()
 void Parser::clear()
 {
     _pathsIncluded.clear();
+    _missingIncludes.clear();
     _currentDefinitions = _externalDefinitions;
     _currentHeader.reset();
     _currentOpcodes.clear();
@@ -96,6 +97,8 @@ void Parser::includeNewFile(const fs::path& path, std::unique_ptr<Reader> reader
         if (fileReader->hasError()) {
             SourceLocation loc = fileReader->location();
             emitError(makeErrorRange(), "Cannot open file for reading: " + fullPath.string());
+            if (includeStmtRange)
+                _missingIncludes.push_back(path);
             return;
         }
         reader = std::move(fileReader);

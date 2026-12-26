@@ -80,6 +80,26 @@ int sfizz_get_num_regions(sfizz_synth_t* synth)
 {
     return synth->synth.getNumRegions();
 }
+int sfizz_get_num_playable_regions(sfizz_synth_t* synth)
+{
+    return synth->synth.getNumPlayableRegions();
+}
+unsigned int sfizz_get_num_missing_files(sfizz_synth_t* synth)
+{
+    return synth->synth.getMissingFiles().size();
+}
+const char* sfizz_get_missing_file_name(sfizz_synth_t* synth, int index)
+{
+    const auto& files = synth->synth.getMissingFiles();
+    if (index < 0 || static_cast<size_t>(index) >= files.size())
+        return NULL;
+
+    return files[index].c_str();
+}
+void sfizz_ignore_missing_files(sfizz_synth_t* synth)
+{
+    synth->synth.ignoreMissingFiles();
+}
 int sfizz_get_num_groups(sfizz_synth_t* synth)
 {
     return synth->synth.getNumGroups();

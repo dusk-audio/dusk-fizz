@@ -166,11 +166,28 @@ public:
      */
     void loadStretchTuningByRatio(float ratio);
     /**
-     * @brief Get the current number of regions loaded
+     * @brief Get the current number of regions loaded, with those whose sample is missing
      *
      * @return int
      */
     int getNumRegions() const noexcept;
+    /**
+     * @brief Get the current number of regions which have a sample to play
+     *
+     * @return int
+     */
+    int getNumPlayableRegions() const noexcept;
+    /**
+     * @brief Get the names of the files which the instrument needs and which could not be
+     * loaded with it, sorted. They are samples and included files that are not there, cannot
+     * be read, or have a format that is not supported.
+     */
+    const std::vector<std::string>& getMissingFiles() const noexcept;
+    /**
+     * @brief Count no more voices and notes for the files which are missing now, until the
+     * next load. Files that cannot be read later still count.
+     */
+    void ignoreMissingFiles() noexcept;
     /**
      * @brief Get the current number of groups loaded
      *
@@ -639,8 +656,9 @@ public:
     void setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept;
     /**
      * @brief Get the number of times a sample file could not be read when a voice needed
-     * the rest of it. Such a voice is cut short. A voice for a file that could not be read
-     * to preload it does not play, and counts too. Only goes up.
+     * the rest of it. Such a voice is cut short. A voice for a sample among the missing files
+     * does not play, and counts too. As long as an included file is missing, every note counts.
+     * Only goes up.
      *
      * In freewheeling mode a rendered block accounts for every file its voices needed, unless
      * the function given to setFreeWheelingInterrupt() ended the wait for them.
