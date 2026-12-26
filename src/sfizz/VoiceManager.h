@@ -142,12 +142,19 @@ struct VoiceManager final : public Voice::StateListener
     /**
      * @brief Is this timestamp within the lo/hitimer range for this region based on current group activity
      *
+     * As long as nothing has played in the group, any lotimer has passed and so has any hitimer.
+     *
      * @param region
      * @param timestampSamples in samples
      * @param sampleRate
      * @return bool
      */
     bool withinValidTimerRange(const Region* region, unsigned timestampSamples, float sampleRate) const noexcept;
+
+    /**
+     * @brief Start the timers over, as if nothing had played in any group
+     */
+    void resetTimers() noexcept;
 
 private:
     int numRequiredVoices_ { config::numVoices };

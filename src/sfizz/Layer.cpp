@@ -42,6 +42,15 @@ void Layer::initializeActivations()
     ccSwitched_.set();
 }
 
+void Layer::forgetPlayedNotes() noexcept
+{
+    previousKeySwitched_ = !region_.usesPreviousKeySwitches;
+    sequenceSwitched_ = !region_.usesSequenceSwitches;
+    sequenceCounter_ = 0;
+    delayedSustainReleases_.clear();
+    delayedSostenutoReleases_.clear();
+}
+
 bool Layer::isSwitchedOn() const noexcept
 {
     return keySwitched_ && previousKeySwitched_ && sequenceSwitched_ && pitchSwitched_

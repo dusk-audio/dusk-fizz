@@ -466,6 +466,19 @@ TEST_CASE("[Triggers] lotimer")
     REQUIRE(playingSamples(synth) == std::vector<std::string> { "kick.wav", "kick.wav" });
 }
 
+TEST_CASE("[Triggers] lotimer has passed as long as nothing has played")
+{
+    Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/lotimer.sfz", R"(
+        <region> key=40 lotimer=0.1 sample=*sine
+    )");
+
+    synth.noteOn(0, 40, 100);
+    REQUIRE(playingSamples(synth) == std::vector<std::string> { "*sine" });
+    synth.noteOn(0, 40, 100);
+    REQUIRE(playingSamples(synth) == std::vector<std::string> { "*sine" });
+}
+
 TEST_CASE("[Triggers] lotimer on CC")
 {
     Synth synth;

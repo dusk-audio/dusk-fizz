@@ -211,6 +211,14 @@ struct Synth::Impl final: public Parser::Listener {
      */
     void setCurrentSwitch(uint8_t noteValue);
 
+    /**
+     * @brief Set the keyswitch state of a layer to what it is while no key is held. The
+     * current sw_last keyswitch stays the chosen one.
+     *
+     * @param layer
+     */
+    void updateKeyswitchWithoutHeldKeys(Layer& layer) const noexcept;
+
     template<class T>
     static void collectUsedCCsFromCCMap(BitArray<config::numCCs>& usedCCs, const CCMap<T> map) noexcept
     {

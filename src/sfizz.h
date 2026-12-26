@@ -1106,6 +1106,10 @@ SFIZZ_EXPORTED_API void sfizz_get_callback_breakdown(sfizz_synth_t* synth, sfizz
 
 /**
  * @brief Shuts down the current processing, clear buffers and reset the voices.
+ *
+ * The notes played so far are forgotten and every key counts as released, so what is played
+ * next sounds as it would right after loading. Controllers keep their values, and sw_last
+ * its keyswitch.
  * @since 0.3.2
  *
  * @param synth  The synth.

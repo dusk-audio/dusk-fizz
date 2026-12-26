@@ -62,6 +62,95 @@ TEST_CASE("[Synth] All sound off")
     REQUIRE(synth.getNumActiveVoices() == 0);
 }
 
+TEST_CASE("[Synth] No key is held after all sound off")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/held_keys.sfz", R"(
+        <region> key=60 trigger=first sample=*sine
+        <region> key=60 trigger=legato sample=*saw
+        <region> key=62 sw_down=24 sample=*triangle
+        <region> key=62 sw_up=24 sample=*square
+    )");
+    const auto play = [&] {
+        synth.noteOn(0, 60, 100);
+        synth.noteOn(0, 62, 100);
+    };
+
+    synth.noteOn(0, 24, 100);
+    play();
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*saw", "*triangle" } );
+
+    synth.allSoundOff();
+    REQUIRE( playingSamples(synth).empty() );
+    play();
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine", "*square" } );
+}
+
+TEST_CASE("[Synth] Sequences, previous notes and timers start over after all sound off")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/start_over.sfz", R"(
+        <region> key=60 seq_length=2 seq_position=1 sample=*sine
+        <region> key=60 seq_length=2 seq_position=2 sample=*saw
+        <region> key=60 sw_previous=60 sample=*triangle
+        <region> key=62 group=1 lotimer=10 sample=*square
+        <region> key=62 group=1 hitimer=10 sample=*noise
+    )");
+    const auto play = [&] {
+        for (int key : { 60, 60, 62, 62 })
+            synth.noteOn(0, key, 100);
+        return playingSamples(synth);
+    };
+
+    const std::vector<std::string> expected { "*sine", "*saw", "*triangle", "*square", "*noise", "*noise" };
+    REQUIRE( play() == expected );
+    synth.allSoundOff();
+    synth.noteOn(0, 60, 100);
+    synth.allSoundOff();
+    REQUIRE( play() == expected );
+}
+
+TEST_CASE("[Synth] No release waits for the pedal after all sound off")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/pedal_release.sfz", R"(
+        <region> key=60 trigger=release rt_dead=on sample=*sine
+    )");
+    const auto pedal = GENERATE(64, 66);
+    const auto playWithPedal = [&] {
+        synth.noteOn(0, 60, 100);
+        synth.cc(0, pedal, 127);
+        synth.noteOff(0, 60, 100);
+    };
+
+    playWithPedal();
+    synth.cc(0, pedal, 0);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine" } );
+
+    synth.allSoundOff();
+    playWithPedal();
+    synth.allSoundOff();
+    synth.cc(0, pedal, 0);
+    REQUIRE( playingSamples(synth).empty() );
+}
+
+TEST_CASE("[Synth] All sound off keeps the keyswitch and the controllers")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/kept.sfz", R"(
+        <global> sw_lokey=24 sw_hikey=26 sw_default=24 key=60
+        <region> sw_last=24 sample=*sine
+        <region> sw_last=25 sample=*saw
+        <region> sw_lolast=25 sw_hilast=26 locc20=64 sample=*triangle
+    )");
+    synth.noteOn(0, 25, 100);
+    synth.noteOff(0, 25, 100);
+    synth.cc(0, 20, 100);
+    synth.allSoundOff();
+    synth.noteOn(0, 60, 100);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*saw", "*triangle" } );
+}
+
 TEST_CASE("[Synth] Change the number of voice while playing")
 {
     sfz::Synth synth;
@@ -147,6 +236,27 @@ TEST_CASE("[Synth] All notes offs/all sounds off")
     synth.cc(0, 123, 63);
     synth.renderBlock(buffer);
     REQUIRE( synth.getNumActiveVoices() == 0 );
+}
+
+TEST_CASE("[Synth] All notes off and all sound off release the keyswitches which are held")
+{
+    sfz::Synth synth;
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/held_keyswitches.sfz", R"(
+        <global> sw_lokey=30 sw_hikey=31 sw_default=30 key=60
+        <region> sw_down=24 sample=*sine
+        <region> sw_up=24 sample=*saw
+        <region> sw_last=31 sample=*triangle
+    )");
+    synth.noteOn(0, 31, 100);
+    synth.noteOn(0, 24, 100);
+    synth.noteOn(0, 60, 100);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine", "*triangle" } );
+
+    const auto cc = GENERATE(120, 123);
+    synth.cc(0, cc, 0);
+    REQUIRE( playingSamples(synth).empty() );
+    synth.noteOn(0, 60, 100);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*saw", "*triangle" } );
 }
 
 TEST_CASE("[Synth] Reset all controllers")

@@ -692,6 +692,20 @@ void Synth::Impl::setCurrentSwitch(uint8_t noteValue)
     currentSwitch_ = noteValue + 12 * octaveOffset_ + noteOffset_;
 }
 
+void Synth::Impl::updateKeyswitchWithoutHeldKeys(Layer& layer) const noexcept
+{
+    const Region& region = layer.getRegion();
+
+    layer.keySwitched_ = !region.usesKeySwitches;
+    if (!currentSwitch_)
+        return;
+
+    if (region.lastKeyswitch)
+        layer.keySwitched_ = (*currentSwitch_ == *region.lastKeyswitch);
+    else if (region.lastKeyswitchRange)
+        layer.keySwitched_ = region.lastKeyswitchRange->containsWithEnd(*currentSwitch_);
+}
+
 void Synth::Impl::finalizeSfzLoad()
 {
     FilePool& filePool = resources_.getFilePool();
@@ -835,20 +849,14 @@ void Synth::Impl::finalizeSfzLoad()
                 filesToLoad[*region.sampleId].information.reset();
         }
 
-        if (region.lastKeyswitch) {
-            if (currentSwitch_)
-                layer.keySwitched_ = (*currentSwitch_ == *region.lastKeyswitch);
+        updateKeyswitchWithoutHeldKeys(layer);
 
-            if (region.keyswitchLabel)
+        if (region.keyswitchLabel) {
+            if (region.lastKeyswitch)
                 setKeyswitchLabel(*region.lastKeyswitch, *region.keyswitchLabel);
-        }
 
-        if (region.lastKeyswitchRange) {
-            auto& range = *region.lastKeyswitchRange;
-            if (currentSwitch_)
-                layer.keySwitched_ = range.containsWithEnd(*currentSwitch_);
-
-            if (region.keyswitchLabel) {
+            if (region.lastKeyswitchRange) {
+                auto& range = *region.lastKeyswitchRange;
                 for (uint8_t note = range.getStart(), end = range.getEnd(); note <= end; note++)
                     setKeyswitchLabel(note, *region.keyswitchLabel);
             }
@@ -1519,6 +1527,12 @@ void Synth::Impl::performHdcc(int delay, int ccNumber, float normValue, bool asM
         if (ccNumber == config::allNotesOffCC || ccNumber == config::allSoundOffCC) {
             for (auto& voice : voiceManager_)
                 voice.reset();
+            for (const auto* lists : { &downKeyswitchLists_, &upKeyswitchLists_ }) {
+                for (const auto& list : *lists) {
+                    for (Layer* layer : list)
+                        updateKeyswitchWithoutHeldKeys(*layer);
+                }
+            }
             midiState.allNotesOff(delay);
             return;
         }
@@ -2234,6 +2248,13 @@ void Synth::allSoundOff() noexcept
         for (auto& effectBus : impl.getEffectBusesForOutput(i))
             if (effectBus)
                 effectBus->clear();
+    }
+
+    impl.resources_.getMidiState().resetNoteStates();
+    impl.voiceManager_.resetTimers();
+    for (const auto& layer : impl.layers_) {
+        layer->forgetPlayedNotes();
+        impl.updateKeyswitchWithoutHeldKeys(*layer);
     }
 }
 
