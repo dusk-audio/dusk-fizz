@@ -628,6 +628,7 @@ void Synth::Impl::prepareSfzLoad(const fs::path& path)
 
         // Set the default hdcc to their default
         resetDefaultCCValues();
+        heldCCs_.clear();
 
         // Store the new path
         lastPath_ = std::move(newPath_);
@@ -1510,6 +1511,17 @@ void Synth::automateHdcc(int delay, int ccNumber, float normValue) noexcept
     impl.performHdcc(delay, ccNumber, normValue, false);
 }
 
+void Synth::holdHdcc(int delay, int ccNumber, float normValue) noexcept
+{
+    if (ccNumber < 0 || ccNumber >= config::numCCs)
+        return;
+
+    Impl& impl = *impl_;
+    impl.heldCCs_.set(ccNumber);
+    impl.heldCCValues_[ccNumber] = normValue;
+    impl.performHdcc(delay, ccNumber, normValue, false);
+}
+
 void Synth::Impl::performHdcc(int delay, int ccNumber, float normValue, bool asMidi, int extendedArg) noexcept
 {
     if (ccNumber < 0 || ccNumber >= config::numCCs)
@@ -2199,23 +2211,27 @@ unsigned Synth::getNumFailedSampleLoads() const noexcept
 void Synth::Impl::resetAllControllers(int delay) noexcept
 {
     MidiState& midiState = resources_.getMidiState();
+    const auto resetValue = [this](int cc) {
+        return heldCCs_.test(cc) ? heldCCValues_[cc] : defaultCCValues_[cc];
+    };
+
     midiState.pitchBendEvent(delay, 0.0f);
     for (int cc = 0; cc < config::numCCs; ++cc)
-        midiState.ccEvent(delay, cc, defaultCCValues_[cc]);
+        midiState.ccEvent(delay, cc, resetValue(cc));
 
     for (auto& voice : voiceManager_) {
         if (voice.isFree())
             continue;
         voice.registerPitchWheel(delay, 0);
         for (int cc = 0; cc < config::numCCs; ++cc)
-            voice.registerCC(delay, cc, defaultCCValues_[cc]);
+            voice.registerCC(delay, cc, resetValue(cc));
     }
 
     // The lists hold every layer a controller matters to. Asking each layer about
     // each controller instead takes milliseconds in a large instrument.
     for (int cc = 0; cc < config::numCCs; ++cc) {
         for (Layer* layer : ccActivationLists_[cc])
-            layer->updateCCState(cc, defaultCCValues_[cc]);
+            layer->updateCCState(cc, resetValue(cc));
     }
 }
 

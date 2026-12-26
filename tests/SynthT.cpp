@@ -2109,6 +2109,54 @@ TEST_CASE("[Synth] Resetting all controllers changes the regions they choose, an
     REQUIRE( playingSamples(synth) == std::vector<std::string> { "*triangle" } );
 }
 
+TEST_CASE("[Synth] Resetting all controllers returns a held one to where it is held")
+{
+    sfz::Synth synth;
+    sfz::AudioBuffer<float> buffer { 2, static_cast<unsigned>(synth.getSamplesPerBlock()) };
+    const fs::path file = fs::current_path() / "tests/TestFiles/held_cc.sfz";
+    const std::string instrument = R"(
+        <control> set_cc56=64
+        <region> key=60 sample=*sine locc56=0 hicc56=63
+        <region> key=60 sample=*saw locc56=64 hicc56=127
+        <region> hikey=-1 sample=*triangle on_locc56=1 on_hicc56=20
+    )";
+    synth.loadSfzString(file, instrument);
+    synth.holdHdcc(0, 56, 10_norm);
+    synth.renderBlock(buffer);
+    REQUIRE( synth.getHdcc(56) == 10_norm );
+    REQUIRE( synth.getDefaultHdcc(56) == 64_norm );
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*triangle" } );
+    synth.allSoundOff();
+
+    SECTION("Without starting the regions it triggers")
+    {
+        synth.cc(0, 56, 100);
+        synth.cc(1, 121, 0);
+        synth.renderBlock(buffer);
+        REQUIRE( synth.getHdcc(56) == 10_norm );
+        REQUIRE( playingSamples(synth).empty() );
+        synth.noteOn(0, 60, 100);
+        synth.renderBlock(buffer);
+        REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine" } );
+    }
+
+    SECTION("Also after the same file is loaded again")
+    {
+        synth.loadSfzString(file, instrument);
+        synth.cc(0, 121, 0);
+        synth.renderBlock(buffer);
+        REQUIRE( synth.getHdcc(56) == 10_norm );
+    }
+
+    SECTION("But not after another file is loaded")
+    {
+        synth.loadSfzString(fs::current_path() / "tests/TestFiles/other_cc.sfz", instrument);
+        synth.cc(0, 121, 0);
+        synth.renderBlock(buffer);
+        REQUIRE( synth.getHdcc(56) == 64_norm );
+    }
+}
+
 TEST_CASE("[Synth] Sequences also work on cc triggers")
 {
     sfz::Synth synth;

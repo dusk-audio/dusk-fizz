@@ -529,6 +529,28 @@ SFIZZ_EXPORTED_API void sfizz_send_program_change(sfizz_synth_t* synth, int dela
 SFIZZ_EXPORTED_API void sfizz_automate_hdcc(sfizz_synth_t* synth, int delay, int cc_number, float norm_value);
 
 /**
+ * @brief Send a high precision CC automation to the synth, as sfizz_automate_hdcc() does, and hold
+ * the controller there: a reset of all controllers returns it to this value and not to its default.
+ * @since 1.2.4
+ *
+ * This is for the controls of an instrument's own panel, which keep their positions when a player
+ * or a sequencer resets the controllers. The controller is let go of when another file is loaded.
+ *
+ * This command should be delay-ordered with all other midi-type events
+ * (notes, CCs, aftertouch and pitch-wheel), otherwise the behavior of the
+ * synth is undefined.
+ *
+ * @param synth       The synth.
+ * @param delay       The delay of the event in the block, in samples.
+ * @param cc_number   The MIDI CC number, in domain 0 to 127.
+ * @param norm_value  The normalized CC value, in domain 0 to 1.
+ *
+ * @par Thread-safety constraints
+ * - @b RT: the function must be invoked from the Real-time thread
+ */
+SFIZZ_EXPORTED_API void sfizz_hold_hdcc(sfizz_synth_t* synth, int delay, int cc_number, float norm_value);
+
+/**
  * @brief Send a pitch wheel event.
  * @since 0.2.0
  *

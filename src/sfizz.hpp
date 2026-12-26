@@ -565,6 +565,31 @@ public:
     void automateHdcc(int delay, int ccNumber, float normValue) noexcept;
 
     /**
+     * @brief Send a high precision CC automation to the synth, as automateHdcc() does, and hold
+     * the controller there: a reset of all controllers returns it to this value and not to its
+     * default.
+     *
+     * This is for the controls of an instrument's own panel, which keep their positions when a
+     * player or a sequencer resets the controllers. The controller is let go of when another
+     * file is loaded.
+     *
+     * This command should be delay-ordered with all other midi-type events
+     * (notes, CCs, aftertouch and pitch-wheel), otherwise the behavior of the
+     * synth is undefined.
+     *
+     * @since 1.2.4
+     *
+     * @param delay the delay at which the event occurs; this should be lower
+     *              than the size of the block in the next call to renderBlock().
+     * @param ccNumber the cc number, in domain 0 to 127.
+     * @param normValue the normalized cc value, in domain 0 to 1.
+     *
+     * @par Thread-safety constraints
+     * - @b RT: the function must be invoked from the Real-time thread
+     */
+    void holdHdcc(int delay, int ccNumber, float normValue) noexcept;
+
+    /**
      * @brief Send a pitch bend event to the synth
      *
      * This command should be delay-ordered with all other midi-type events

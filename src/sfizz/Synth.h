@@ -443,6 +443,17 @@ public:
      */
     void automateHdcc(int delay, int ccNumber, float normValue) noexcept;
     /**
+     * @brief Send a high precision CC automation to the synth, and hold the controller there:
+     * a reset of all controllers returns it to this value and not to its default. It is let
+     * go of when another file is loaded.
+     *
+     * @param delay the delay at which the event occurs; this should be lower
+     *              than the size of the block in the next call to renderBlock().
+     * @param ccNumber the cc number.
+     * @param normValue the normalized cc value, in domain 0 to 1.
+     */
+    void holdHdcc(int delay, int ccNumber, float normValue) noexcept;
+    /**
      * @brief Get the current value of a controller under the current instrument
      *
      * @param ccNumber the cc number

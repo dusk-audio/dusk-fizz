@@ -382,6 +382,9 @@ struct Synth::Impl final: public Parser::Listener {
     bool reloading { false };
 
     std::array<float, config::numCCs> defaultCCValues_ { };
+    // Where a reset of all controllers returns the held ones to
+    std::array<float, config::numCCs> heldCCValues_ { };
+    BitArray<config::numCCs> heldCCs_;
     BitArray<config::numCCs> currentUsedCCs_;
     BitArray<config::numCCs> changedCCsThisCycle_;
     BitArray<config::numCCs> changedCCsLastCycle_;

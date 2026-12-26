@@ -162,6 +162,10 @@ void sfizz_automate_hdcc(sfizz_synth_t* synth, int delay, int cc_number, float n
 {
     synth->synth.automateHdcc(delay, cc_number, norm_value);
 }
+void sfizz_hold_hdcc(sfizz_synth_t* synth, int delay, int cc_number, float norm_value)
+{
+    synth->synth.holdHdcc(delay, cc_number, norm_value);
+}
 void sfizz_send_pitch_wheel(sfizz_synth_t* synth, int delay, int pitch)
 {
     synth->synth.pitchWheel(delay, pitch);
