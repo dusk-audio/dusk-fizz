@@ -2288,6 +2288,7 @@ void Synth::allSoundOff() noexcept
                 effectBus->clear();
     }
 
+    impl.genController_->startSmoothersOver();
     impl.resources_.getMidiState().resetNoteStates();
     impl.voiceManager_.resetTimers();
     for (const auto& layer : impl.layers_) {

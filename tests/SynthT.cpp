@@ -151,6 +151,53 @@ TEST_CASE("[Synth] All sound off keeps the keyswitch and the controllers")
     REQUIRE( playingSamples(synth) == std::vector<std::string> { "*saw", "*triangle" } );
 }
 
+// The first block of a note after all sound off, in a synth that has played before it or in a new one
+static std::vector<float> playAfterAllSoundOff(const std::string& sfz, bool playedBefore)
+{
+    sfz::Synth synth;
+    sfz::AudioBuffer<float> buffer { 2, static_cast<unsigned>(synth.getSamplesPerBlock()) };
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/at_rest.sfz", sfz);
+    if (playedBefore) {
+        for (int cc : { 7, 10, 11, 20 })
+            synth.cc(0, cc, 90);
+        synth.noteOn(0, 60, 127);
+        synth.renderBlock(buffer);
+    }
+
+    synth.allSoundOff();
+    synth.cc(0, 121, 0);
+    synth.noteOn(0, 60, 127);
+    synth.renderBlock(buffer);
+    std::vector<float> output;
+    for (size_t channel : { 0, 1 })
+        absl::c_copy(buffer.getConstSpan(channel), std::back_inserter(output));
+    return output;
+}
+
+TEST_CASE("[Synth] No controller glides to its value after all sound off")
+{
+    const std::string sfz = R"(
+        <control> set_cc20=127
+        <region> key=60 sample=*sine amplitude_oncc20=100 amplitude_smoothcc20=100
+    )";
+    REQUIRE( approxEqual<float>(playAfterAllSoundOff(sfz, true), playAfterAllSoundOff(sfz, false), 1e-6f) );
+}
+
+TEST_CASE("[Synth] No effect goes on from the notes before all sound off")
+{
+    const std::string effect = GENERATE(
+        "filter filter_cutoff=900 filter_resonance=8", "eq eq_freq=700 eq_gain=9", "apan apan_depth=90 apan_wet=100",
+        "lofi bitred=60 decim=40", "limiter", "comp comp_threshold=-30 comp_ratio=6", "gate gate_threshold=-30",
+        "disto disto_depth=60 disto_wet=100", "strings strings_number=40 strings_wet=80",
+        "fverb reverb_type=large_hall reverb_wet=60", "rectify rectify=60");
+    CAPTURE( effect );
+    const std::string sfz = R"(
+        <region> key=60 sample=*saw effect1=80
+        <effect> directtomain=100 fx1tomain=100
+        <effect> bus=fx1 type=)" + effect;
+    REQUIRE( approxEqual<float>(playAfterAllSoundOff(sfz, true), playAfterAllSoundOff(sfz, false), 1e-6f) );
+}
+
 TEST_CASE("[Synth] Change the number of voice while playing")
 {
     sfz::Synth synth;
