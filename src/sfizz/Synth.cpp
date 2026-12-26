@@ -2168,15 +2168,18 @@ void Synth::Impl::resetAllControllers(int delay) noexcept
         midiState.ccEvent(delay, cc, defaultCCValues_[cc]);
 
     for (auto& voice : voiceManager_) {
+        if (voice.isFree())
+            continue;
         voice.registerPitchWheel(delay, 0);
         for (int cc = 0; cc < config::numCCs; ++cc)
             voice.registerCC(delay, cc, defaultCCValues_[cc]);
     }
 
-    for (const LayerPtr& layerPtr : layers_) {
-        Layer& layer = *layerPtr;
-        for (int cc = 0; cc < config::numCCs; ++cc)
-            layer.updateCCState(cc, defaultCCValues_[cc]);
+    // The lists hold every layer a controller matters to. Asking each layer about
+    // each controller instead takes milliseconds in a large instrument.
+    for (int cc = 0; cc < config::numCCs; ++cc) {
+        for (Layer* layer : ccActivationLists_[cc])
+            layer->updateCCState(cc, defaultCCValues_[cc]);
     }
 }
 

@@ -1977,6 +1977,32 @@ TEST_CASE("[Synth] Resets all controllers to default values")
     REQUIRE( synth.getHdcc(78) == 0.0f );
 }
 
+TEST_CASE("[Synth] Resetting all controllers changes the regions they choose, and lifts the pedal")
+{
+    sfz::Synth synth;
+    sfz::AudioBuffer<float> buffer { 2, static_cast<unsigned>(synth.getSamplesPerBlock()) };
+    synth.loadSfzString(fs::current_path() / "tests/TestFiles/reset_cc.sfz", R"(
+        <control> set_cc56=64
+        <global> key=60
+        <region> sample=*sine locc56=0 hicc56=63
+        <region> sample=*saw locc56=64 hicc56=127
+        <region> sample=*triangle trigger=release
+    )");
+    synth.cc(0, 56, 10);
+    synth.cc(0, 64, 127);
+    synth.noteOn(0, 60, 100);
+    synth.renderBlock(buffer);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine" } );
+
+    synth.cc(0, 121, 0);
+    synth.noteOn(0, 60, 100);
+    synth.renderBlock(buffer);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine", "*saw" } );
+    synth.noteOff(0, 60, 100);
+    synth.renderBlock(buffer);
+    REQUIRE( playingSamples(synth) == std::vector<std::string> { "*triangle" } );
+}
+
 TEST_CASE("[Synth] Sequences also work on cc triggers")
 {
     sfz::Synth synth;
