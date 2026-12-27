@@ -190,14 +190,15 @@ absl::optional<size_t> countFramesInFile(const fs::path& path, bool reverse, siz
 }
 
 // Tells a file that ends early every time, which plays as far as it goes, from one that was
-// lost or cut since its size was taken, and from a read that failed only once. Damage that
-// leaves the size as it was looks like a file that has always ended early.
+// lost or cut since its size was taken, from one that gives nothing to play at all, and from
+// a read that failed only once. Damage that leaves the size as it was looks like a file that
+// has always ended early.
 // A reversed file gives nothing of a chunk that it lacks a part of, so where it ends depends
 // on the size of the chunks it was read in.
 bool endsEarlyEveryTime(const fs::path& path, bool reverse, std::uintmax_t size, size_t framesRead, size_t chunkSize)
 {
     std::error_code ec;
-    if (fs::file_size(path, ec) != size || ec)
+    if (framesRead == 0 || fs::file_size(path, ec) != size || ec)
         return false;
 
     fs::ifstream stream(path, std::ios::binary);
@@ -404,23 +405,29 @@ bool sfz::FilePool::preloadFile(const FileId& fileId, const FileInformation& inf
     std::error_code sizeError;
     const auto fileSize = fs::file_size(file, sizeError);
 
-    const auto existingFile = preloadedFiles.find(fileId);
-    if (existingFile != preloadedFiles.end()) {
-        existingFile->second.fileSize = fileSize;
-        if (framesToLoad > existingFile->second.preloadedData.getNumFrames()) {
-            existingFile->second.information.maxOffset = maxOffset;
-            preloadFromFile(*reader, existingFile->second, framesToLoad);
+    auto preloadedFile = preloadedFiles.find(fileId);
+    if (preloadedFile != preloadedFiles.end()) {
+        preloadedFile->second.fileSize = fileSize;
+        if (framesToLoad > preloadedFile->second.preloadedFrames) {
+            preloadedFile->second.information.maxOffset = maxOffset;
+            preloadFromFile(*reader, preloadedFile->second, framesToLoad);
         }
-        existingFile->second.preloadCallCount++;
     } else {
-        auto insertedPair = preloadedFiles.insert_or_assign(fileId, { {}, information });
-        insertedPair.first->second.information.maxOffset = maxOffset;
-        insertedPair.first->second.fileSize = fileSize;
-        preloadFromFile(*reader, insertedPair.first->second, framesToLoad);
-        insertedPair.first->second.status = FileData::Status::Preloaded;
-        insertedPair.first->second.preloadCallCount++;
+        preloadedFile = preloadedFiles.insert_or_assign(fileId, { {}, information }).first;
+        preloadedFile->second.information.maxOffset = maxOffset;
+        preloadedFile->second.fileSize = fileSize;
+        preloadFromFile(*reader, preloadedFile->second, framesToLoad);
+        preloadedFile->second.status = FileData::Status::Preloaded;
     }
 
+    // The read stopped short of what the file holds, or the file holds none of the sound it announces
+    const auto framesRead = preloadedFile->second.preloadedFrames;
+    if (framesRead < framesToLoad && !endsEarlyEveryTime(file, fileId.isReverse(), fileSize, framesRead, framesToLoad)) {
+        preloadedFiles.erase(preloadedFile);
+        return false;
+    }
+
+    preloadedFile->second.preloadCallCount++;
     return true;
 }
 

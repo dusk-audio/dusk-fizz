@@ -3204,6 +3204,101 @@ TEST_CASE("[Synth] A sample file that goes away while it is loaded is missing")
     REQUIRE( synth.getNumFailedSampleLoads() == 1 );
 }
 
+TEST_CASE("[Synth] A sample file that gives nothing of the sound it announces is missing")
+{
+    // The whole of the short one is read, and the start of the other one
+    const std::string name = GENERATE("ramp_wave.wav", "kick.wav");
+    const std::string opcodes = GENERATE("loop_mode=one_shot", "direction=reverse", "oscillator=on");
+    LosableSample sample { name };
+    fs::resize_file(sample.path(), readBytes(sample.path()).find("data") + 8);
+    sfz::Synth synth;
+    sample.load(synth, opcodes);
+    REQUIRE( synth.getNumPlayableRegions() == 0 );
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { name } );
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+    REQUIRE( synth.getNumActiveVoices() == 0 );
+}
+
+TEST_CASE("[Synth] A sample file that gives nothing when more of it is preloaded is missing")
+{
+    LosableSample sample { "kick.wav" };
+    sfz::Synth synth;
+    sample.prepare(synth);
+    const std::string bytes = readBytes(sample.path());
+    replaceFile(sample.path(), bytes.substr(0, bytes.find("data") + 8));
+    SECTION("Without another load each voice counts")
+    {
+        synth.setPreloadSize(1024);
+        LosableSample::playBlock(synth);
+        LosableSample::playBlock(synth);
+        REQUIRE( synth.getNumFailedSampleLoads() == 2 );
+    }
+    SECTION("The next load misses it")
+    {
+        sample.load(synth, "loop_mode=one_shot", 1024);
+        REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "kick.wav" } );
+    }
+    replaceFile(sample.path(), bytes);
+    sfz::Synth reference;
+    sample.prepare(reference, 1024);
+    sample.prepare(synth, 1024);
+    REQUIRE( LosableSample::playToTheEnd(synth) == LosableSample::playToTheEnd(reference) );
+}
+
+TEST_CASE("[Synth] A sample file that lost all of its sound since it was preloaded is counted")
+{
+    LosableSample sample;
+    sfz::Synth synth;
+    sample.prepare(synth);
+
+    // As large as before and with the same header, so it opens and says it has as much sound
+    std::string bytes = readBytes(sample.path());
+    const size_t soundSize = withoutFlacMetadata(bytes).size() - flacHeaderSize;
+    bytes.replace(bytes.size() - soundSize, soundSize, soundSize, '\0');
+    replaceFile(sample.path(), bytes);
+    LosableSample::playBlock(synth);
+    REQUIRE( synth.getNumFailedSampleLoads() == 1 );
+}
+
+TEST_CASE("[Synth] A sample file is missing when a read stopped short of what is preloaded of it")
+{
+    LosableSample sample;
+    const std::string bytes = withoutFlacMetadata(readBytes(sample.path()));
+    replaceFile(sample.path(), bytes);
+    const fs::path second = sample.path().parent_path() / "second.wav";
+
+    sfz::Synth synth;
+    std::future<void> loading;
+    SamplePipe lookAtSecond { second };
+    loading = std::async(std::launch::async, [&] {
+        synth.setPreloadSize(30000);
+        synth.loadSfzString(sample.path().parent_path() / "losable.sfz",
+            "<region> sample=kick.flac\n<region> sample=second.wav");
+    });
+
+    // The first file has been looked at by now, and is preloaded after the second one was
+    lookAtSecond.waitForReader();
+    SamplePipe wavAttempt { sample.path() };
+    fs::remove(second);
+    lookAtSecond.end();
+    wavAttempt.waitForReader();
+    SamplePipe flacAttempt { sample.path() };
+    wavAttempt.end();
+    flacAttempt.waitForReader();
+    replaceFile(sample.path(), bytes);
+    flacAttempt.write(bytes.substr(0, bytes.size() / 4));
+    flacAttempt.end();
+    loading.wait();
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "kick.flac", "second.wav" } );
+    REQUIRE( synth.getNumPlayableRegions() == 0 );
+
+    sfz::Synth reference;
+    sample.prepare(reference);
+    sample.prepare(synth);
+    REQUIRE( LosableSample::playToTheEnd(synth) == LosableSample::playToTheEnd(reference) );
+}
+
 TEST_CASE("[Synth] A read that fails once is not taken for a file that ends early every time")
 {
     LosableSample sample;
