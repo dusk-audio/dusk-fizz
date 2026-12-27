@@ -896,7 +896,6 @@ void Synth::Impl::finalizeSfzLoad()
         haveAmplitudeLFO = haveAmplitudeLFO || region.amplitudeLFO != absl::nullopt;
         havePitchLFO = havePitchLFO || region.pitchLFO != absl::nullopt;
         haveFilterLFO = haveFilterLFO || region.filterLFO != absl::nullopt;
-        numOutputs_ = max(region.output + 1, numOutputs_);
     }
 
     // Reset the preload call count to check for unused preloaded samples
@@ -914,19 +913,21 @@ void Synth::Impl::finalizeSfzLoad()
     if (reloading)
         filePool.removeUnusedPreloadedData();
 
-    // A region without its sample stays, so that the voices which need it are counted
+    // A region without its sample stays, so that the voices which need it are counted. It must not
+    // change how the others sound, so it adds no output and takes no default controller from them.
     std::set<std::string> missingFiles;
     for (const auto& file : parser_.getMissingIncludes())
         missingFiles.insert(file.string());
     for (const LayerPtr& layerPtr : layers_) {
         Region& region = layerPtr->getRegion();
-        if (region.isGenerator())
-            continue;
-
-        const auto toLoad = filesToLoad.find(*region.sampleId);
-        region.hasSample = region.usesFile() && (toLoad == filesToLoad.end() || toLoad->second.information);
-        if (region.needsMissingFile())
-            missingFiles.insert(region.sampleId->filename());
+        if (!region.isGenerator()) {
+            const auto toLoad = filesToLoad.find(*region.sampleId);
+            region.hasSample = region.usesFile() && (toLoad == filesToLoad.end() || toLoad->second.information);
+            if (region.needsMissingFile())
+                missingFiles.insert(region.sampleId->filename());
+        }
+        if (region.hasSample)
+            numOutputs_ = max(region.output + 1, numOutputs_);
     }
     missingFiles_.assign(missingFiles.begin(), missingFiles.end());
 
@@ -934,6 +935,9 @@ void Synth::Impl::finalizeSfzLoad()
     BitArray<config::numCCs> usedCCs;
     for (const LayerPtr& layerPtr : layers_) {
         const Region& region = layerPtr->getRegion();
+        if (!region.hasSample)
+            continue;
+
         collectUsedCCsFromRegion(usedCCs, region);
         for (const Region::Connection& connection : region.connections) {
             if (connection.source.id() == ModId::Controller)

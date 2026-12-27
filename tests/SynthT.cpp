@@ -2721,6 +2721,46 @@ TEST_CASE("[Synth] A region without its sample leaves the other voices alone")
     REQUIRE( playingSamples(synth) == std::vector<std::string> { "*sine", "*saw" } );
 }
 
+TEST_CASE("[Synth] A region without its sample changes nothing about how the others sound")
+{
+    std::string playing = "<region> key=60 sample=*sine";
+    std::string missing;
+    SECTION("Its controllers")
+    {
+        missing = "<region> key=61 sample=missing.wav cutoff=500 cutoff_oncc7=1200 pan_oncc10=20 amplitude_oncc11=50";
+    }
+    SECTION("Its output")
+    {
+        playing = "<effect> directtomain=50 fx1tomix=50 " + playing + " effect1=100";
+        missing = "<region> key=61 sample=missing.wav output=1";
+    }
+
+    const auto render = [](const std::string& sfz) {
+        constexpr int blockSize { 256 };
+        sfz::Synth synth;
+        synth.setSamplesPerBlock(blockSize);
+        synth.loadSfzString(fs::current_path() / "tests/TestFiles/missing_others.sfz", sfz);
+        synth.cc(0, 7, 50);
+        synth.cc(0, 10, 20);
+        synth.cc(0, 11, 60);
+        synth.noteOn(0, 60, 127);
+        std::vector<float> output;
+        sfz::AudioBuffer<float> buffer { 2, blockSize };
+        for (int block = 0; block < 8; ++block) {
+            synth.renderBlock(buffer);
+            for (int channel = 0; channel < 2; ++channel) {
+                const auto samples = buffer.getConstSpan(channel);
+                output.insert(output.end(), samples.begin(), samples.end());
+            }
+        }
+        return output;
+    };
+    const auto expected = render(playing);
+    REQUIRE( absl::c_any_of(expected, [](float x) { return x != 0.0f; }) );
+    REQUIRE( render(playing + "\n" + missing) == expected );
+    REQUIRE( render(missing + "\n" + playing) == expected );
+}
+
 TEST_CASE("[Synth] A region without its sample follows its keyswitches")
 {
     sfz::Synth synth;
