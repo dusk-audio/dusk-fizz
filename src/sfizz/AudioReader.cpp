@@ -12,6 +12,7 @@
 #include <sndfile.h>
 #endif
 #include <algorithm>
+#include <mutex>
 
 namespace sfz {
 
@@ -388,8 +389,21 @@ static AudioReaderPtr createAudioReaderWithHandle(ST_AudioFile handle, std::uniq
     return reader;
 }
 
+// dr_flac finds out what the processor can do when it is first used, and all threads read the
+// answer without a lock. That first use has to be over before another thread has its own.
+static void setUpDecoders()
+{
+    static std::once_flag isSetUp;
+    std::call_once(isSetUp, [] {
+        const char noAudio[4] {};
+        ST_AudioFile().open_memory(noAudio, sizeof(noAudio));
+    });
+}
+
 AudioReaderPtr createAudioReader(const fs::path& path, bool reverse, std::error_code* ec)
 {
+    setUpDecoders();
+
     ST_AudioFile handle;
 #if defined(_WIN32)
     handle.open_file_w(path.wstring().c_str());
@@ -402,6 +416,8 @@ AudioReaderPtr createAudioReader(const fs::path& path, bool reverse, std::error_
 
 AudioReaderPtr createAudioReaderFromMemory(const void* memory, size_t length, bool reverse, std::error_code* ec)
 {
+    setUpDecoders();
+
     ST_AudioFile handle;
     handle.open_memory(memory, length);
     return createAudioReaderWithHandle(std::move(handle),
