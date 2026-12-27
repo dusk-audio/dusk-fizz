@@ -79,6 +79,10 @@ namespace fx {
         Impl& impl = *_impl;
         for (faustCompressor& comp : impl._compressor)
             comp.instanceClear();
+        for (unsigned c = 0; c < EffectChannels; ++c) {
+            impl._downsampler2x[c].clear_buffers();
+            impl._upsampler2x[c].clear_buffers();
+        }
     }
 
     void Compressor::process(const float* const inputs[], float* const outputs[], unsigned nframes)

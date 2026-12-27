@@ -198,6 +198,12 @@ struct Synth::Impl final: public Parser::Listener {
     void prepareSfzLoad(const fs::path& path);
 
     /**
+     * @brief Take over the names of the included files that the parser did not find,
+     * which it forgets when the load fails.
+     */
+    void collectMissingIncludes();
+
+    /**
      * @brief Finalize SFZ loading, following a successful execution of the
      * parsing step. The behavior of this function is changed by the reloading
      * state.
@@ -210,6 +216,14 @@ struct Synth::Impl final: public Parser::Listener {
      * @param noteValue
      */
     void setCurrentSwitch(uint8_t noteValue);
+
+    /**
+     * @brief Set the keyswitch state of a layer to what it is while no key is held. The
+     * current sw_last keyswitch stays the chosen one.
+     *
+     * @param layer
+     */
+    void updateKeyswitchWithoutHeldKeys(Layer& layer) const noexcept;
 
     template<class T>
     static void collectUsedCCsFromCCMap(BitArray<config::numCCs>& usedCCs, const CCMap<T> map) noexcept
@@ -291,6 +305,8 @@ struct Synth::Impl final: public Parser::Listener {
     // Set as sw_default if present in the file
     absl::optional<uint8_t> currentSwitch_;
     std::vector<std::string> unknownOpcodes_;
+    std::vector<std::string> missingFiles_;
+    bool countMissingFiles_ { true };
     using RegionViewVector = std::vector<Region*>;
     using LayerViewVector = std::vector<Layer*>;
     using VoiceViewVector = std::vector<Voice*>;
@@ -372,6 +388,9 @@ struct Synth::Impl final: public Parser::Listener {
     bool reloading { false };
 
     std::array<float, config::numCCs> defaultCCValues_ { };
+    // Where a reset of all controllers returns the held ones to
+    std::array<float, config::numCCs> heldCCValues_ { };
+    BitArray<config::numCCs> heldCCs_;
     BitArray<config::numCCs> currentUsedCCs_;
     BitArray<config::numCCs> changedCCsThisCycle_;
     BitArray<config::numCCs> changedCCsLastCycle_;

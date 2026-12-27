@@ -52,6 +52,10 @@ namespace fx {
     void Limiter::clear()
     {
         _limiter->instanceClear();
+        for (unsigned c = 0; c < EffectChannels; ++c) {
+            _downsampler2x[c].clear_buffers();
+            _upsampler2x[c].clear_buffers();
+        }
     }
 
     void Limiter::process(const float* const inputs[], float* const outputs[], unsigned nframes)

@@ -10,6 +10,7 @@
 #include "Region.h"
 #include "Voice.h"
 #include "utility/SwapAndPop.h"
+#include <absl/types/optional.h>
 
 namespace sfz
 {
@@ -63,14 +64,19 @@ public:
      */
     std::vector<Voice*>& getActiveVoices() noexcept { return voices; }
     /**
-     * @brief Returns the start timestamp in samples of the most recently activated voice
+     * @brief Returns the start timestamp in samples of the most recently activated voice,
+     * or nothing if no voice was activated yet
      */
-    unsigned getMostRecentStartTimestamp() const noexcept { return mostRecentStartStamp_; }
+    absl::optional<unsigned> getMostRecentStartTimestamp() const noexcept { return mostRecentStartStamp_; }
+    /**
+     * @brief Make this group one in which no voice was activated yet
+     */
+    void forgetMostRecentStart() noexcept { mostRecentStartStamp_.reset(); }
 
 private:
     unsigned polyphonyLimit { config::maxVoices };
     std::vector<Voice*> voices;
-    unsigned mostRecentStartStamp_ { 0 };
+    absl::optional<unsigned> mostRecentStartStamp_;
 };
 
 }

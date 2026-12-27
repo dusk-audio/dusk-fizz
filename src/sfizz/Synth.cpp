@@ -40,6 +40,7 @@
 #include <chrono>
 #include <iostream>
 #include <random>
+#include <set>
 #include <utility>
 
 namespace sfz {
@@ -308,6 +309,8 @@ void Synth::Impl::clear()
     groupOpcodes_.clear();
     unknownOpcodes_.clear();
     modificationTime_ = absl::nullopt;
+    missingFiles_.clear();
+    countMissingFiles_ = true;
     playheadMoved_ = false;
 
     initEffectBuses();
@@ -625,10 +628,19 @@ void Synth::Impl::prepareSfzLoad(const fs::path& path)
 
         // Set the default hdcc to their default
         resetDefaultCCValues();
+        heldCCs_.clear();
 
         // Store the new path
         lastPath_ = std::move(newPath_);
     }
+}
+
+void Synth::Impl::collectMissingIncludes()
+{
+    std::set<std::string> names;
+    for (const auto& file : parser_.getMissingIncludes())
+        names.insert(file.string());
+    missingFiles_.assign(names.begin(), names.end());
 }
 
 bool Synth::loadSfzFile(const fs::path& file)
@@ -641,6 +653,7 @@ bool Synth::loadSfzFile(const fs::path& file)
     bool success = true;
     Parser& parser = impl.parser_;
     parser.parseFile(ec ? file : realFile);
+    impl.collectMissingIncludes();
 
     // permissive parsing for compatibility
     if (!loaderParsesPermissively)
@@ -668,6 +681,7 @@ bool Synth::loadSfzString(const fs::path& path, absl::string_view text)
     bool success = true;
     Parser& parser = impl.parser_;
     parser.parseString(path, text);
+    impl.collectMissingIncludes();
 
     // permissive parsing for compatibility
     if (!loaderParsesPermissively)
@@ -692,6 +706,20 @@ void Synth::Impl::setCurrentSwitch(uint8_t noteValue)
     currentSwitch_ = noteValue + 12 * octaveOffset_ + noteOffset_;
 }
 
+void Synth::Impl::updateKeyswitchWithoutHeldKeys(Layer& layer) const noexcept
+{
+    const Region& region = layer.getRegion();
+
+    layer.keySwitched_ = !region.usesKeySwitches;
+    if (!currentSwitch_)
+        return;
+
+    if (region.lastKeyswitch)
+        layer.keySwitched_ = (*currentSwitch_ == *region.lastKeyswitch);
+    else if (region.lastKeyswitchRange)
+        layer.keySwitched_ = region.lastKeyswitchRange->containsWithEnd(*currentSwitch_);
+}
+
 void Synth::Impl::finalizeSfzLoad()
 {
     FilePool& filePool = resources_.getFilePool();
@@ -703,21 +731,11 @@ void Synth::Impl::finalizeSfzLoad()
     // a string representation used for OSC purposes
     rootPath_ = rootDirectory.u8string();
 
-    size_t currentRegionIndex = 0;
-    size_t currentRegionCount = layers_.size();
-
     struct FileToLoad {
-        absl::optional<FileInformation> information; // none if the file could not be read
+        absl::optional<FileInformation> information; // none if the file could not be loaded
         int64_t maxOffset { 0 };
     };
     absl::flat_hash_map<sfz::FileId, FileToLoad> filesToLoad;
-
-    auto removeCurrentRegion = [this, &currentRegionIndex, &currentRegionCount]() {
-        const Region& region = layers_[currentRegionIndex]->getRegion();
-        DBG("Removing the region with sample " << *region.sampleId);
-        layers_.erase(layers_.begin() + currentRegionIndex);
-        --currentRegionCount;
-    };
 
     size_t maxFilters { 0 };
     size_t maxEQs { 0 };
@@ -731,33 +749,22 @@ void Synth::Impl::finalizeSfzLoad()
 
     FlexEGs::clearUnusedCurves();
 
-    while (currentRegionIndex < currentRegionCount) {
-        Layer& layer = *layers_[currentRegionIndex];
+    for (const LayerPtr& layerPtr : layers_) {
+        Layer& layer = *layerPtr;
         Region& region = layer.getRegion();
 
         absl::optional<FileInformation> fileInformation;
 
-        if (!region.isGenerator()) {
+        if (region.usesFile()) {
             // All regions of a file have to agree on what is in it, and on whether it can be read
             auto known = filesToLoad.find(*region.sampleId);
-            if (known == filesToLoad.end()) {
-                if (!filePool.checkSampleId(*region.sampleId)) {
-                    removeCurrentRegion();
-                    continue;
-                }
+            if (known == filesToLoad.end() && filePool.checkSampleId(*region.sampleId))
                 known = filesToLoad.find(*region.sampleId); // The check may have corrected the name
-            }
 
-            if (known != filesToLoad.end()) {
+            if (known != filesToLoad.end())
                 fileInformation = known->second.information;
-            } else {
-                std::error_code readError;
-                fileInformation = filePool.getFileInformation(*region.sampleId, readError);
-                if (!fileInformation && !readError) {
-                    removeCurrentRegion();
-                    continue;
-                }
-            }
+            else
+                fileInformation = filePool.getFileInformation(*region.sampleId);
 
             FileDataHolder sample;
             if (fileInformation && fileInformation->end < config::wavetableMaxFrames) {
@@ -785,8 +792,8 @@ void Synth::Impl::finalizeSfzLoad()
         }
 
         if (!region.isGenerator() && !fileInformation) {
-            // The region stays without its file, so that the voices which need it are counted
-            filesToLoad[*region.sampleId].information.reset();
+            if (region.usesFile())
+                filesToLoad[*region.sampleId].information.reset();
         }
         else if (!region.isOscillator()) {
             region.sampleEnd = min(region.sampleEnd, fileInformation->end);
@@ -835,20 +842,14 @@ void Synth::Impl::finalizeSfzLoad()
                 filesToLoad[*region.sampleId].information.reset();
         }
 
-        if (region.lastKeyswitch) {
-            if (currentSwitch_)
-                layer.keySwitched_ = (*currentSwitch_ == *region.lastKeyswitch);
+        updateKeyswitchWithoutHeldKeys(layer);
 
-            if (region.keyswitchLabel)
+        if (region.keyswitchLabel) {
+            if (region.lastKeyswitch)
                 setKeyswitchLabel(*region.lastKeyswitch, *region.keyswitchLabel);
-        }
 
-        if (region.lastKeyswitchRange) {
-            auto& range = *region.lastKeyswitchRange;
-            if (currentSwitch_)
-                layer.keySwitched_ = range.containsWithEnd(*currentSwitch_);
-
-            if (region.keyswitchLabel) {
+            if (region.lastKeyswitchRange) {
+                auto& range = *region.lastKeyswitchRange;
                 for (uint8_t note = range.getStart(), end = range.getEnd(); note <= end; note++)
                     setKeyswitchLabel(note, *region.keyswitchLabel);
             }
@@ -905,9 +906,6 @@ void Synth::Impl::finalizeSfzLoad()
         haveAmplitudeLFO = haveAmplitudeLFO || region.amplitudeLFO != absl::nullopt;
         havePitchLFO = havePitchLFO || region.pitchLFO != absl::nullopt;
         haveFilterLFO = haveFilterLFO || region.filterLFO != absl::nullopt;
-        numOutputs_ = max(region.output + 1, numOutputs_);
-
-        ++currentRegionIndex;
     }
 
     // Reset the preload call count to check for unused preloaded samples
@@ -915,26 +913,39 @@ void Synth::Impl::finalizeSfzLoad()
     if (reloading)
         filePool.resetPreloadCallCounts();
 
-    for (const auto& toLoad: filesToLoad) {
-        if (toLoad.second.information)
-            filePool.preloadFile(toLoad.first, *toLoad.second.information, toLoad.second.maxOffset);
+    for (auto& toLoad: filesToLoad) {
+        auto& information = toLoad.second.information;
+        if (information && !filePool.preloadFile(toLoad.first, *information, toLoad.second.maxOffset))
+            information.reset();
     }
 
     // Remove preloaded data with no linked regions
     if (reloading)
         filePool.removeUnusedPreloadedData();
 
-    // Remove bad regions with unknown files
-    if (currentRegionCount < layers_.size()) {
-        DBG("Removing " << (layers_.size() - currentRegionCount)
-            << " out of " << layers_.size() << " regions");
+    // A region without its sample stays, so that the voices which need it are counted. It must not
+    // change how the others sound, so it adds no output and takes no default controller from them.
+    std::set<std::string> missingFiles { missingFiles_.begin(), missingFiles_.end() };
+    for (const LayerPtr& layerPtr : layers_) {
+        Region& region = layerPtr->getRegion();
+        if (!region.isGenerator()) {
+            const auto toLoad = filesToLoad.find(*region.sampleId);
+            region.hasSample = region.usesFile() && (toLoad == filesToLoad.end() || toLoad->second.information);
+            if (region.needsMissingFile())
+                missingFiles.insert(region.sampleId->filename());
+        }
+        if (region.hasSample)
+            numOutputs_ = max(region.output + 1, numOutputs_);
     }
-    layers_.resize(currentRegionCount);
+    missingFiles_.assign(missingFiles.begin(), missingFiles.end());
 
     // collect all CCs used in regions, with matrix not yet connected
     BitArray<config::numCCs> usedCCs;
     for (const LayerPtr& layerPtr : layers_) {
         const Region& region = layerPtr->getRegion();
+        if (!region.hasSample)
+            continue;
+
         collectUsedCCsFromRegion(usedCCs, region);
         for (const Region::Connection& connection : region.connections) {
             if (connection.source.id() == ModId::Controller)
@@ -1287,6 +1298,10 @@ void Synth::hdNoteOn(int delay, int noteNumber, float normalizedVelocity) noexce
     Impl& impl = *impl_;
     ScopedTiming logger { impl.dispatchDuration_, ScopedTiming::Operation::addToDuration };
 
+    // Nobody can tell which regions the note has lost with an included file
+    if (impl.countMissingFiles_ && !impl.parser_.getMissingIncludes().empty())
+        impl.resources_.getFilePool().countFailedLoad();
+
     if (impl.lastKeyswitchLists_[noteNumber].empty())
         impl.resources_.getMidiState().noteOnEvent(delay, noteNumber, normalizedVelocity);
 
@@ -1327,6 +1342,12 @@ void Synth::Impl::startVoice(Layer* layer, int delay, const TriggerEvent& trigge
 {
     const Region& region = layer->getRegion();
 
+    if (!region.hasSample) {
+        if (countMissingFiles_ && region.needsMissingFile())
+            resources_.getFilePool().countFailedLoad();
+        return;
+    }
+
     voiceManager_.checkPolyphony(&region, delay, triggerEvent);
     Voice* selectedVoice = voiceManager_.findFreeVoice();
     if (selectedVoice == nullptr)
@@ -1341,6 +1362,9 @@ void Synth::Impl::startVoice(Layer* layer, int delay, const TriggerEvent& trigge
 
 void Synth::Impl::checkOffGroups(const Region* region, int delay, int number, bool chokedByCC)
 {
+    if (!region->hasSample)
+        return;
+
     for (auto& voice : voiceManager_) {
         if (voice.checkOffGroup(region, delay, number)) {
             const TriggerEvent& event = voice.getTriggerEvent();
@@ -1499,6 +1523,17 @@ void Synth::automateHdcc(int delay, int ccNumber, float normValue) noexcept
     impl.performHdcc(delay, ccNumber, normValue, false);
 }
 
+void Synth::holdHdcc(int delay, int ccNumber, float normValue) noexcept
+{
+    if (ccNumber < 0 || ccNumber >= config::numCCs)
+        return;
+
+    Impl& impl = *impl_;
+    impl.heldCCs_.set(ccNumber);
+    impl.heldCCValues_[ccNumber] = normValue;
+    impl.performHdcc(delay, ccNumber, normValue, false);
+}
+
 void Synth::Impl::performHdcc(int delay, int ccNumber, float normValue, bool asMidi, int extendedArg) noexcept
 {
     if (ccNumber < 0 || ccNumber >= config::numCCs)
@@ -1519,6 +1554,12 @@ void Synth::Impl::performHdcc(int delay, int ccNumber, float normValue, bool asM
         if (ccNumber == config::allNotesOffCC || ccNumber == config::allSoundOffCC) {
             for (auto& voice : voiceManager_)
                 voice.reset();
+            for (const auto* lists : { &downKeyswitchLists_, &upKeyswitchLists_ }) {
+                for (const auto& list : *lists) {
+                    for (Layer* layer : list)
+                        updateKeyswitchWithoutHeldKeys(*layer);
+                }
+            }
             midiState.allNotesOff(delay);
             return;
         }
@@ -2154,6 +2195,25 @@ void Synth::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) 
     impl.freeWheelingInterruptData_ = data;
 }
 
+int Synth::getNumPlayableRegions() const noexcept
+{
+    Impl& impl = *impl_;
+    return static_cast<int>(absl::c_count_if(impl.layers_,
+        [](const Impl::LayerPtr& layer) { return layer->getRegion().hasSample; }));
+}
+
+const std::vector<std::string>& Synth::getMissingFiles() const noexcept
+{
+    Impl& impl = *impl_;
+    return impl.missingFiles_;
+}
+
+void Synth::ignoreMissingFiles() noexcept
+{
+    Impl& impl = *impl_;
+    impl.countMissingFiles_ = false;
+}
+
 unsigned Synth::getNumFailedSampleLoads() const noexcept
 {
     Impl& impl = *impl_;
@@ -2163,20 +2223,27 @@ unsigned Synth::getNumFailedSampleLoads() const noexcept
 void Synth::Impl::resetAllControllers(int delay) noexcept
 {
     MidiState& midiState = resources_.getMidiState();
+    const auto resetValue = [this](int cc) {
+        return heldCCs_.test(cc) ? heldCCValues_[cc] : defaultCCValues_[cc];
+    };
+
     midiState.pitchBendEvent(delay, 0.0f);
     for (int cc = 0; cc < config::numCCs; ++cc)
-        midiState.ccEvent(delay, cc, defaultCCValues_[cc]);
+        midiState.ccEvent(delay, cc, resetValue(cc));
 
     for (auto& voice : voiceManager_) {
+        if (voice.isFree())
+            continue;
         voice.registerPitchWheel(delay, 0);
         for (int cc = 0; cc < config::numCCs; ++cc)
-            voice.registerCC(delay, cc, defaultCCValues_[cc]);
+            voice.registerCC(delay, cc, resetValue(cc));
     }
 
-    for (const LayerPtr& layerPtr : layers_) {
-        Layer& layer = *layerPtr;
-        for (int cc = 0; cc < config::numCCs; ++cc)
-            layer.updateCCState(cc, defaultCCValues_[cc]);
+    // The lists hold every layer a controller matters to. Asking each layer about
+    // each controller instead takes milliseconds in a large instrument.
+    for (int cc = 0; cc < config::numCCs; ++cc) {
+        for (Layer* layer : ccActivationLists_[cc])
+            layer->updateCCState(cc, resetValue(cc));
     }
 }
 
@@ -2231,6 +2298,14 @@ void Synth::allSoundOff() noexcept
         for (auto& effectBus : impl.getEffectBusesForOutput(i))
             if (effectBus)
                 effectBus->clear();
+    }
+
+    impl.genController_->startSmoothersOver();
+    impl.resources_.getMidiState().resetNoteStates();
+    impl.voiceManager_.resetTimers();
+    for (const auto& layer : impl.layers_) {
+        layer->forgetPlayedNotes();
+        impl.updateKeyswitchWithoutHeldKeys(*layer);
     }
 }
 

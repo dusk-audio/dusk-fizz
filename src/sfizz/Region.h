@@ -70,6 +70,20 @@ struct Region {
      */
     bool isGenerator() const noexcept { return sampleId->filename().size() > 0 ? sampleId->filename()[0] == '*' : false; }
     /**
+     * @brief Does it name a sample file?
+     *
+     * @return true
+     * @return false
+     */
+    bool usesFile() const noexcept { return !sampleId->filename().empty() && !isGenerator(); }
+    /**
+     * @brief Would it play if its sample file had been loaded?
+     *
+     * @return true
+     * @return false
+     */
+    bool needsMissingFile() const noexcept { return !hasSample && usesFile() && !disabled(); }
+    /**
      * @brief Is an oscillator (generator or wavetable)?
      *
      * @return true
@@ -254,6 +268,7 @@ struct Region {
     // Wavetable oscillator
     float oscillatorPhase { Default::oscillatorPhase };
     OscillatorEnabled oscillatorEnabled { Default::oscillator }; // oscillator
+    bool hasSample { true }; // (set according to sample file)
     bool hasWavetableSample { false }; // (set according to sample file)
     int oscillatorMode { Default::oscillatorMode };
     int oscillatorMulti { Default::oscillatorMulti };

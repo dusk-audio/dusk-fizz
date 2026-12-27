@@ -247,11 +247,21 @@ void VoiceManager::checkNotePolyphony(const Region* region, int delay, const Tri
 bool VoiceManager::withinValidTimerRange(const Region* region, unsigned timestampSamples, float sampleRate) const noexcept
 {
     auto found = polyphonyGroups_.find(static_cast<int>(region->group));
-    if (found != polyphonyGroups_.end()) {
-        // convert timestamp to seconds
-        return region->timerRange.contains((timestampSamples - found->second.getMostRecentStartTimestamp()) / sampleRate);
-    }
-    return true;
+    if (found == polyphonyGroups_.end())
+        return true;
+
+    const auto mostRecentStart = found->second.getMostRecentStartTimestamp();
+    if (!mostRecentStart)
+        return region->timerRange.getEnd() == Default::hiTimer;
+
+    // convert timestamp to seconds
+    return region->timerRange.contains((timestampSamples - *mostRecentStart) / sampleRate);
+}
+
+void VoiceManager::resetTimers() noexcept
+{
+    for (auto& group : polyphonyGroups_)
+        group.second.forgetMostRecentStart();
 }
 
 void VoiceManager::checkGroupPolyphony(const Region* region, int delay) noexcept

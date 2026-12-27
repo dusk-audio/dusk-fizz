@@ -26,6 +26,12 @@ public:
      * @brief Reset the smoothers.
      */
     void resetSmoothers();
+
+    /**
+     * @brief Have each smoother start from the next value its controller has, instead of
+     * going there from the last one.
+     */
+    void startSmoothersOver() noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

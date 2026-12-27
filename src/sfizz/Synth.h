@@ -166,11 +166,29 @@ public:
      */
     void loadStretchTuningByRatio(float ratio);
     /**
-     * @brief Get the current number of regions loaded
+     * @brief Get the current number of regions loaded, with those whose sample is missing
      *
      * @return int
      */
     int getNumRegions() const noexcept;
+    /**
+     * @brief Get the current number of regions which have a sample to play
+     *
+     * @return int
+     */
+    int getNumPlayableRegions() const noexcept;
+    /**
+     * @brief Get the names of the files which the instrument needs and which could not be
+     * loaded with it, sorted. They are samples and included files that are not there, cannot
+     * be read, or have a format that is not supported. After a load that failed they are the
+     * included files that are not there.
+     */
+    const std::vector<std::string>& getMissingFiles() const noexcept;
+    /**
+     * @brief Count no more voices and notes for the files which are missing now, until the
+     * next load. Files that cannot be read later still count.
+     */
+    void ignoreMissingFiles() noexcept;
     /**
      * @brief Get the current number of groups loaded
      *
@@ -426,6 +444,17 @@ public:
      */
     void automateHdcc(int delay, int ccNumber, float normValue) noexcept;
     /**
+     * @brief Send a high precision CC automation to the synth, and hold the controller there:
+     * a reset of all controllers returns it to this value and not to its default. It is let
+     * go of when another file is loaded.
+     *
+     * @param delay the delay at which the event occurs; this should be lower
+     *              than the size of the block in the next call to renderBlock().
+     * @param ccNumber the cc number.
+     * @param normValue the normalized cc value, in domain 0 to 1.
+     */
+    void holdHdcc(int delay, int ccNumber, float normValue) noexcept;
+    /**
      * @brief Get the current value of a controller under the current instrument
      *
      * @param ccNumber the cc number
@@ -639,8 +668,9 @@ public:
     void setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept;
     /**
      * @brief Get the number of times a sample file could not be read when a voice needed
-     * the rest of it. Such a voice is cut short. A voice for a file that could not be read
-     * to preload it does not play, and counts too. Only goes up.
+     * the rest of it. Such a voice is cut short. A voice for a sample among the missing files
+     * does not play, and counts too. As long as an included file is missing, every note counts.
+     * Only goes up.
      *
      * In freewheeling mode a rendered block accounts for every file its voices needed, unless
      * the function given to setFreeWheelingInterrupt() ended the wait for them.
@@ -692,6 +722,9 @@ public:
     /**
      * @brief Shuts down the current processing, clear buffers and reset the voices.
      *
+     * The notes played so far are forgotten and every key counts as released, so what is played
+     * next sounds as it would right after loading. Controllers keep their values, and sw_last
+     * its keyswitch.
      */
     void allSoundOff() noexcept;
 

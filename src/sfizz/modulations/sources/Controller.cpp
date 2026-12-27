@@ -16,11 +16,16 @@
 namespace sfz {
 
 struct ControllerSource::Impl {
+    struct SmoothedController {
+        Smoother smoother;
+        bool startsOver { false };
+    };
+
     float getLastTransformedValue(uint16_t cc, uint8_t curve) const noexcept;
     double sampleRate_ = config::defaultSampleRate;
     Resources* res_ = nullptr;
     VoiceManager* voiceManager_ = nullptr;
-    absl::flat_hash_map<ModKey, Smoother> smoother_;
+    absl::flat_hash_map<ModKey, SmoothedController> smoother_;
 };
 
 ControllerSource::ControllerSource(Resources& res, VoiceManager& manager)
@@ -46,8 +51,14 @@ void ControllerSource::resetSmoothers()
 {
     for (auto& item : impl_->smoother_) {
         const ModKey::Parameters p = item.first.parameters();
-        item.second.reset(impl_->getLastTransformedValue(p.cc, p.curve));
+        item.second.smoother.reset(impl_->getLastTransformedValue(p.cc, p.curve));
     }
+}
+
+void ControllerSource::startSmoothersOver() noexcept
+{
+    for (auto& item : impl_->smoother_)
+        item.second.startsOver = true;
 }
 
 void ControllerSource::setSampleRate(double sampleRate)
@@ -59,7 +70,7 @@ void ControllerSource::setSampleRate(double sampleRate)
 
     for (auto& item : impl_->smoother_) {
         const ModKey::Parameters p = item.first.parameters();
-        item.second.setSmoothing(p.smooth, sampleRate);
+        item.second.smoother.setSmoothing(p.smooth, sampleRate);
     }
 }
 
@@ -75,9 +86,9 @@ void ControllerSource::init(const ModKey& sourceKey, NumericId<Voice> voiceId, u
 
     const ModKey::Parameters p = sourceKey.parameters();
     if (p.smooth > 0) {
-        Smoother s;
-        s.setSmoothing(p.smooth, impl_->sampleRate_);
-        s.reset(impl_->getLastTransformedValue(p.cc, p.curve));
+        Impl::SmoothedController s;
+        s.smoother.setSmoothing(p.smooth, impl_->sampleRate_);
+        s.smoother.reset(impl_->getLastTransformedValue(p.cc, p.curve));
         impl_->smoother_[sourceKey] = s;
     }
     else {
@@ -200,8 +211,12 @@ void ControllerSource::generate(const ModKey& sourceKey, NumericId<Voice> voiceI
 
     auto it = impl_->smoother_.find(sourceKey);
     if (it != impl_->smoother_.end()) {
-        Smoother& s = it->second;
-        s.process(buffer, buffer, canShortcut);
+        Impl::SmoothedController& s = it->second;
+        if (s.startsOver && !buffer.empty()) {
+            s.smoother.reset(buffer.front());
+            s.startsOver = false;
+        }
+        s.smoother.process(buffer, buffer, canShortcut);
     }
 }
 

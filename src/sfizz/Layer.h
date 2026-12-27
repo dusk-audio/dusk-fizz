@@ -49,6 +49,12 @@ public:
     void initializeActivations();
 
     /**
+     * @brief Forget the notes that were played: the sequence starts over, no note was the
+     * previous one, and no release waits for a pedal.
+     */
+    void forgetPlayedNotes() noexcept;
+
+    /**
      * @brief Given the current midi state, is the region switched on?
      *
      * @return true

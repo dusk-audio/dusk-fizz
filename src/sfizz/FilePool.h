@@ -226,13 +226,13 @@ public:
     size_t getNumPreloadedSamples() const noexcept { return preloadedFiles.size() + loadedFiles.size(); }
 
     /**
-     * @brief Get metadata information about a file that checkSampleId found.
+     * @brief Get metadata information about a file.
      *
      * @param fileId
-     * @param readError set if the file could not be read
-     * @return absl::optional<FileInformation>, empty without an error if the format is not supported
+     * @return absl::optional<FileInformation>, empty if the file could not be read or its format
+     *         is not supported
      */
-    absl::optional<FileInformation> getFileInformation(const FileId& fileId, std::error_code& readError) noexcept;
+    absl::optional<FileInformation> getFileInformation(const FileId& fileId) noexcept;
 
     /**
      * @brief Preload a file with the proper offset bounds

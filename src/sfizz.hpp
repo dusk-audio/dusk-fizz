@@ -228,10 +228,39 @@ public:
     void loadStretchTuningByRatio(float ratio);
 
     /**
-     * @brief Return the current number of regions loaded.
+     * @brief Return the current number of regions loaded, with those whose sample is missing.
      * @since 0.2.0
      */
     int getNumRegions() const noexcept;
+
+    /**
+     * @brief Return the current number of regions which have a sample to play.
+     * @since 1.2.4
+     */
+    int getNumPlayableRegions() const noexcept;
+
+    /**
+     * @brief Return the names of the files which the instrument needs and which could not be
+     * loaded with it, sorted.
+     *
+     * They are samples and included files that are not there, cannot be read, or have a format
+     * that is not supported. What such a file holds does not play, see getNumFailedSampleLoads().
+     * After a load that failed they are the included files that are not there.
+     *
+     * @since 1.2.4
+     */
+    const std::vector<std::string>& getMissingFiles() const noexcept;
+
+    /**
+     * @brief Leave the files among getMissingFiles() out of getNumFailedSampleLoads(), until
+     * the next load. A file that cannot be read later still counts.
+     *
+     * @since 1.2.4
+     *
+     * @par Thread-safety constraints
+     * - @b OFF: the function cannot be invoked while a thread is calling @b RT functions
+     */
+    void ignoreMissingFiles() noexcept;
 
     /**
      * @brief Return the current number of groups loaded.
@@ -535,6 +564,31 @@ public:
      * - @b RT: the function must be invoked from the Real-time thread
      */
     void automateHdcc(int delay, int ccNumber, float normValue) noexcept;
+
+    /**
+     * @brief Send a high precision CC automation to the synth, as automateHdcc() does, and hold
+     * the controller there: a reset of all controllers returns it to this value and not to its
+     * default.
+     *
+     * This is for the controls of an instrument's own panel, which keep their positions when a
+     * player or a sequencer resets the controllers. The controller is let go of when another
+     * file is loaded.
+     *
+     * This command should be delay-ordered with all other midi-type events
+     * (notes, CCs, aftertouch and pitch-wheel), otherwise the behavior of the
+     * synth is undefined.
+     *
+     * @since 1.2.4
+     *
+     * @param delay the delay at which the event occurs; this should be lower
+     *              than the size of the block in the next call to renderBlock().
+     * @param ccNumber the cc number, in domain 0 to 127.
+     * @param normValue the normalized cc value, in domain 0 to 1.
+     *
+     * @par Thread-safety constraints
+     * - @b RT: the function must be invoked from the Real-time thread
+     */
+    void holdHdcc(int delay, int ccNumber, float normValue) noexcept;
 
     /**
      * @brief Send a pitch bend event to the synth
@@ -902,16 +956,16 @@ public:
 
     /**
      * @brief Return the number of times a sample file could not be read when a voice needed
-     * the rest of it. Such a voice is cut short. A voice for a file that could not be read
-     * to preload it does not play, and counts too. The number only goes up.
+     * the rest of it. Such a voice is cut short. A voice for a sample among getMissingFiles()
+     * does not play, and counts too. As long as an included file is missing, every note counts:
+     * nobody can tell which regions it has lost. See ignoreMissingFiles() to count neither.
+     * The number only goes up.
      *
      * In freewheeling mode a rendered block accounts for every file its voices needed, so
      * comparing the number before and after a render tells whether the voices that started in
      * it are complete. A voice that was already playing may have been counted before, so stop
-     * all sound first. A region whose file was not there when the instrument was loaded is left
-     * out of the instrument and never counts. The comparison does not hold for a render in which
-     * the function given to setFreeWheelingInterrupt() ended a wait: files may be missing from
-     * it that are not counted.
+     * all sound first. The comparison does not hold for a render in which the function given to
+     * setFreeWheelingInterrupt() ended a wait: files may be missing from it that are not counted.
      *
      * @since 1.2.4
      *
@@ -1027,6 +1081,10 @@ public:
 
     /**
      * @brief Shuts down the current processing, clear buffers and reset the voices.
+     *
+     * The notes played so far are forgotten and every key counts as released, so what is played
+     * next sounds as it would right after loading. Controllers keep their values, and sw_last
+     * its keyswitch.
      *
      * @since 0.3.2
      *

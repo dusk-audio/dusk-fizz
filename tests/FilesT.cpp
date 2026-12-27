@@ -60,9 +60,13 @@ TEST_CASE("[Files] (regions_bad.sfz)")
 {
     Synth synth;
     synth.loadSfzFile(fs::current_path() / "tests/TestFiles/Regions/regions_bad.sfz");
-    REQUIRE(synth.getNumRegions() == 2);
-    REQUIRE(synth.getRegionView(0)->sampleId->filename() == "dummy.wav");
-    REQUIRE(synth.getRegionView(1)->sampleId->filename() == "dummy.wav");
+    REQUIRE(synth.getNumRegions() == 4);
+    REQUIRE(synth.getNumPlayableRegions() == 2);
+    REQUIRE(synth.getRegionView(0)->hasSample);
+    REQUIRE(!synth.getRegionView(1)->hasSample);
+    REQUIRE(!synth.getRegionView(2)->hasSample);
+    REQUIRE(synth.getRegionView(3)->hasSample);
+    REQUIRE(synth.getMissingFiles() == std::vector<std::string> { "nonexistent.wav" });
 }
 
 TEST_CASE("[Files] Local include")

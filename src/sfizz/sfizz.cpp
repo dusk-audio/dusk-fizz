@@ -200,6 +200,11 @@ void sfz::Sfizz::automateHdcc(int delay, int ccNumber, float normValue) noexcept
     synth->synth.automateHdcc(delay, ccNumber, normValue);
 }
 
+void sfz::Sfizz::holdHdcc(int delay, int ccNumber, float normValue) noexcept
+{
+    synth->synth.holdHdcc(delay, ccNumber, normValue);
+}
+
 void sfz::Sfizz::programChange(int delay, int program) noexcept
 {
     synth->synth.programChange(delay, program);
@@ -330,6 +335,21 @@ void sfz::Sfizz::disableFreeWheeling() noexcept
 void sfz::Sfizz::setFreeWheelingInterrupt(bool (*interrupt)(void* data), void* data) noexcept
 {
     synth->synth.setFreeWheelingInterrupt(interrupt, data);
+}
+
+int sfz::Sfizz::getNumPlayableRegions() const noexcept
+{
+    return synth->synth.getNumPlayableRegions();
+}
+
+const std::vector<std::string>& sfz::Sfizz::getMissingFiles() const noexcept
+{
+    return synth->synth.getMissingFiles();
+}
+
+void sfz::Sfizz::ignoreMissingFiles() noexcept
+{
+    synth->synth.ignoreMissingFiles();
 }
 
 unsigned sfz::Sfizz::getNumFailedSampleLoads() const noexcept
