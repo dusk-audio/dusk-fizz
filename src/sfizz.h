@@ -260,6 +260,7 @@ SFIZZ_EXPORTED_API int sfizz_get_num_playable_regions(sfizz_synth_t* synth);
  *
  * They are samples and included files that are not there, cannot be read, or have a format that is
  * not supported. What such a file holds does not play, see sfizz_get_num_failed_sample_loads().
+ * After a load that failed they are the included files that are not there.
  * @since 1.2.4
  *
  * @param synth  The synth.

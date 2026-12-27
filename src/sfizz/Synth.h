@@ -180,7 +180,8 @@ public:
     /**
      * @brief Get the names of the files which the instrument needs and which could not be
      * loaded with it, sorted. They are samples and included files that are not there, cannot
-     * be read, or have a format that is not supported.
+     * be read, or have a format that is not supported. After a load that failed they are the
+     * included files that are not there.
      */
     const std::vector<std::string>& getMissingFiles() const noexcept;
     /**

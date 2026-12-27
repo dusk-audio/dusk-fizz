@@ -198,6 +198,12 @@ struct Synth::Impl final: public Parser::Listener {
     void prepareSfzLoad(const fs::path& path);
 
     /**
+     * @brief Take over the names of the included files that the parser did not find,
+     * which it forgets when the load fails.
+     */
+    void collectMissingIncludes();
+
+    /**
      * @brief Finalize SFZ loading, following a successful execution of the
      * parsing step. The behavior of this function is changed by the reloading
      * state.

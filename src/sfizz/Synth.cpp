@@ -635,6 +635,14 @@ void Synth::Impl::prepareSfzLoad(const fs::path& path)
     }
 }
 
+void Synth::Impl::collectMissingIncludes()
+{
+    std::set<std::string> names;
+    for (const auto& file : parser_.getMissingIncludes())
+        names.insert(file.string());
+    missingFiles_.assign(names.begin(), names.end());
+}
+
 bool Synth::loadSfzFile(const fs::path& file)
 {
     Impl& impl = *impl_;
@@ -645,6 +653,7 @@ bool Synth::loadSfzFile(const fs::path& file)
     bool success = true;
     Parser& parser = impl.parser_;
     parser.parseFile(ec ? file : realFile);
+    impl.collectMissingIncludes();
 
     // permissive parsing for compatibility
     if (!loaderParsesPermissively)
@@ -672,6 +681,7 @@ bool Synth::loadSfzString(const fs::path& path, absl::string_view text)
     bool success = true;
     Parser& parser = impl.parser_;
     parser.parseString(path, text);
+    impl.collectMissingIncludes();
 
     // permissive parsing for compatibility
     if (!loaderParsesPermissively)
@@ -915,9 +925,7 @@ void Synth::Impl::finalizeSfzLoad()
 
     // A region without its sample stays, so that the voices which need it are counted. It must not
     // change how the others sound, so it adds no output and takes no default controller from them.
-    std::set<std::string> missingFiles;
-    for (const auto& file : parser_.getMissingIncludes())
-        missingFiles.insert(file.string());
+    std::set<std::string> missingFiles { missingFiles_.begin(), missingFiles_.end() };
     for (const LayerPtr& layerPtr : layers_) {
         Region& region = layerPtr->getRegion();
         if (!region.isGenerator()) {

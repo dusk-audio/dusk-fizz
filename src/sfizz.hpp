@@ -245,6 +245,7 @@ public:
      *
      * They are samples and included files that are not there, cannot be read, or have a format
      * that is not supported. What such a file holds does not play, see getNumFailedSampleLoads().
+     * After a load that failed they are the included files that are not there.
      *
      * @since 1.2.4
      */

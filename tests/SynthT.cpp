@@ -2832,6 +2832,34 @@ TEST_CASE("[Synth] Every note counts while an included file is missing")
     REQUIRE( synth.getNumFailedSampleLoads() == 2 );
 }
 
+TEST_CASE("[Synth] An instrument that cannot be loaded without its included files names them")
+{
+    LosableSample sample;
+    const fs::path path = sample.path().parent_path() / "included.sfz";
+    const std::string sfz = "#include \"upper.sfz\"\n#include \"lower.sfz\"\n#include \"upper.sfz\"\n";
+    fs::ofstream(path) << sfz;
+
+    sfz::Synth synth;
+    const auto load = [&](bool fromFile) { return fromFile ? synth.loadSfzFile(path) : synth.loadSfzString(path, sfz); };
+    const bool fromFile = GENERATE(false, true);
+    REQUIRE( !load(fromFile) );
+    REQUIRE( synth.getMissingFiles() == std::vector<std::string> { "lower.sfz", "upper.sfz" } );
+    synth.noteOn(0, 60, 100);
+    REQUIRE( synth.getNumFailedSampleLoads() == 0 );
+
+    for (const char* name : { "lower.sfz", "upper.sfz" })
+        fs::ofstream(path.parent_path() / name) << "<region> sample=*sine\n";
+    REQUIRE( load(fromFile) );
+    REQUIRE( synth.getMissingFiles().empty() );
+
+    for (const char* name : { "lower.sfz", "upper.sfz" })
+        fs::remove(path.parent_path() / name);
+    REQUIRE( !load(fromFile) );
+    REQUIRE( synth.getMissingFiles().size() == 2 );
+    REQUIRE( !synth.loadSfzString(path.parent_path() / "empty.sfz", "") );
+    REQUIRE( synth.getMissingFiles().empty() );
+}
+
 TEST_CASE("[Synth] Missing files can be left out of the count until the next load")
 {
     LosableSample sample;
